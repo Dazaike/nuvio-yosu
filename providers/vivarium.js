@@ -8,9 +8,9 @@ var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 
 var SITE = 'https://vivarium.st';  // Yosu: vivarium.su now 301-redirects here; the same /api/* answers on both hosts
 // Build constants of the current vivarium.su front end (x-cv header + the 64-hex value appended to every signed message).
-// They change when the site ships a new build; `node tools/refresh-constants.js` re-extracts them from the live site.
-var VIV_CV = '94092f52501e';
-var VIV_CVKEY = '51e87f5e8e951aa213fe48de7478cc0bf0e06b4eaa53cd948f97afd1b5f2b596';
+// They change when the site ships a new build; `node tools/refresh-vivarium.js` re-extracts them from the live site.
+var VIV_CV = 'ec12fe0c007d';
+var VIV_CVKEY = 'b3a84e4309799289bdf0f67cfc385e1c3bef9262debbbfe72183f117cc22c354';
 // 64 ASCII bytes used as the HMAC-SHA256 key (recovered from the site's hkf9.bin signer: data[0..64] ^ data[64 + (i & 7)]).
 var VIV_SIG_KEY = '6af5200a03de9a234734d3ef385c84490dc4164881e408450b6c35973803bded';
 
@@ -244,7 +244,7 @@ function toStream(c, label, subs) {
     name: label || ('Vivarium - ' + c.provider),
     title: c.provider + ' - ' + c.quality + (subs && subs.length ? ' | ' + subs.length + ' subs' : ''),
     description: 'Provider: ' + c.provider + ' | ' + c.quality + ' | rank ' + c.rank + ' | ' + c.type,
-    url: c.url,
+    url: c.url.charAt(0) === '/' ? SITE + c.url : c.url,
     quality: heightText(c),
     headers: { 'Referer': SITE + '/' },
     subtitles: subs || []
@@ -299,7 +299,7 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
     }).then(function (text) {
       var events = parseSse(text), all = toCandidates(events);
       log('events', events.length, 'candidates', all.length);
-      if (!all.length) { log('no sources (empty reply usually means a stale VIV_CV/VIV_CVKEY pair: run tools/refresh-constants.js)'); return []; }
+      if (!all.length) { log('no sources (empty reply usually means a stale VIV_CV/VIV_CVKEY pair: run tools/refresh-vivarium.js)'); return []; }
       return subsP.then(function (subs) {
         all.sort(function (a, b) { return (orderIdx(a.provider) - orderIdx(b.provider)) || (score(b, subs.length) - score(a, subs.length)); });
         var best = all[0];

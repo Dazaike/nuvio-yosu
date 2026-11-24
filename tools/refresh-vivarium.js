@@ -70,11 +70,13 @@ function wasmData(buf) {
     if (!dec) continue;
     const found = [];
     for (let i = 0; i < 400; i++) { try { found.push(dec.fn(i)); } catch (e) { break; } }
-    if (found.some(x => /hkf9\.bin/.test(x))) { boot = s; strings = found; break; }
+    if (found.some(x => /hkf9[^\/]*\.bin/.test(x))) { boot = s; strings = found; break; }
   }
   if (!boot) throw new Error('boot chunk (the one that loads hkf9.bin) not found in ' + scripts.join(','));
-  const wasmPath = strings.find(x => /hkf9\.bin/.test(x));
-  const cv = /[?&]v=([0-9a-f]+)/.exec(wasmPath)[1];
+  const wasmPath = strings.find(x => /hkf9[^\/]*\.bin/.test(x));
+  // x-cv is the content hash in the wasm file name (hkf9.<hash>.bin); older builds used ?v=<hash>
+  const cv = (/[?&]v=([0-9a-f]+)/.exec(wasmPath) || /hkf9\.([0-9a-f]+)\.bin/.exec(wasmPath) || [])[1];
+  if (!cv) throw new Error('cannot read the x-cv build id from ' + wasmPath);
   console.log('boot chunk', boot, '| x-cv', cv);
 
   const wasm = Buffer.from(await (await get(wasmPath)).arrayBuffer());
@@ -106,14 +108,19 @@ function wasmData(buf) {
         let code; try { code = aesGcm(await r.text(), aesKey); } catch (e) { return; }
         const text = deobf(code);
         if (!/x-sig/.test(text)) return;
-        const m = /"([0-9a-f]{64})"\s*,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{12})"/.exec(text);
-        if (m) hit = { u, cvKey: m[1], cv: m[2] };
+        // current build: `...,h=/^\/api\/(e|es|os|...)$/,m="<64hex>"` and `set("x-cv","<12hex>")`
+        // older builds: `"<64hex>",x="<12hex>"` next to each other
+        const k1 = /\/\^\\\/api\\\/\(e\|es[^\/]*\/,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{64})"/.exec(text);
+        const old = /"([0-9a-f]{64})"\s*,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{12})"/.exec(text);
+        const xcv = /"x-cv"\s*,\s*"([0-9a-f]{12})"/.exec(text);
+        const cvKey = k1 ? k1[1] : old ? old[1] : null;
+        if (cvKey) hit = { u, cvKey, cv: xcv ? xcv[1] : old ? old[2] : cv };
       } catch (e) { /* ignore */ }
     }));
   }
   if (!hit) throw new Error('signer chunk not found among ' + list.length + ' chunks');
   console.log('signer chunk', hit.u);
-  if (hit.cv !== cv) console.warn('warning: x-cv in signer chunk (' + hit.cv + ') differs from hkf9.bin ?v= (' + cv + '); using the signer chunk value');
+  if (hit.cv !== cv) console.warn('warning: x-cv in signer chunk (' + hit.cv + ') differs from the hkf9 wasm build id (' + cv + '); using the signer chunk value');
 
   let src = readProvider();
   src = setConst(src, 'VIV_SIG_KEY', sigKey);
