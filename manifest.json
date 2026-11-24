@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -138,26 +138,6 @@
       "contentLanguage": [
         "en",
         "hin"
-      ],
-      "hasSettings": true
-    },
-    {
-      "id": "dulo",
-      "version": "1.0.4",
-      "author": "local",
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "filename": "providers/dulo.js",
-      "enabled": true,
-      "contentLanguage": [
-        "en"
-      ],
-      "name": "Dulo",
-      "description": "dulo.mov streams",
-      "formats": [
-        "m3u8"
       ],
       "hasSettings": true
     },

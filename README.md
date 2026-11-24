@@ -1,12 +1,12 @@
 # nuvio-yosu
 
-One Nuvio plugin repository, sixteen separate providers. Each is its own entry in `manifest.json` and its own file in
+One Nuvio plugin repository, fifteen separate providers. Each is its own entry in `manifest.json` and its own file in
 `providers/`, so Nuvio lists and toggles them individually. They run inside Nuvio on the playing device, so IP-locked
-links (Dulo) work.
+links work.
 
 | Provider | Needs setup |
 |---|---|
-| 4KHDHub, UHDMovies, Vidlink, Castle, MovieBlast, MoviesDrive, Dulo, Movy, frameXTV | no |
+| 4KHDHub, UHDMovies, Vidlink, Castle, MovieBlast, MoviesDrive, Movy, frameXTV | no |
 | 7Movies | no |
 | Cno | no (option: list every quality as its own entry) |
 | MoanaTV | no (options: subtitles, extra servers, other-language audio, show unavailable servers) |
@@ -40,13 +40,6 @@ The code is `tail.js`, appended to each `src/<id>.js` by `node build.js`; edit t
 (that is what Nuvio fetches). `src/nepu.js` has no built-in cookie; `src/cno.js` has no cookie fields; `src/vivarium.js`
 uses vivarium.st with no cookie and no settings of its own. When Vivarium suddenly returns nothing after a site deploy,
 its signing constants are stale: run `node tools/refresh-vivarium.js && node build.js`, bump its version, push.
-
-## Dulo subtitle Worker (workers/dulo-sub)
-
-Dulo refuses subtitle links that carry no dulo.mov Referer, and players send none. `src/dulo.js` therefore points its
-subtitle URLs at a small Cloudflare Worker, `https://yosu-dulo-sub.dazaike.workers.dev/sub?u=...`, which adds the
-Referer. It only fetches Dulo's own `zstream-proxy` payload links. Deploy: `cd workers/dulo-sub && npx wrangler deploy`.
-Set `SUB_PROXY` to `''` in `src/dulo.js` to link subtitles directly instead.
 
 ## CF Clearance Copier (tools/cf-cookie-copier)
 
