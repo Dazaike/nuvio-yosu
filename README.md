@@ -14,6 +14,7 @@ links work.
 | PopcornMovies | **yes** (needs setup): `cf_clearance` cookie and User-Agent (option: check servers before listing) |
 | Vivarium | no (vivarium.st needs no cookie) |
 | fprime | no (options: Aurora and Astra servers on or off, check the first segment, English subtitles) |
+| Plyx | no (options: extra servers, dubbed servers) |
 
 Add this in Nuvio as a plugin repository:
 
