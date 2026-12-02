@@ -15,6 +15,7 @@ links work.
 | Vivarium | no (vivarium.st needs no cookie) |
 | fprime | no (options: Aurora and Astra servers on or off, check the first segment, English subtitles) |
 | Plyx | no (options: extra servers, dubbed servers) |
+| SweetFox | no (options: MP4 audio language, list HEVC files, list VidQueen Nightshade) |
 
 Add this in Nuvio as a plugin repository:
 
