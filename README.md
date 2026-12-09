@@ -1,6 +1,6 @@
 # nuvio-yosu
 
-One Nuvio plugin repository, fifteen separate providers. Each is its own entry in `manifest.json` and its own file in
+One Nuvio plugin repository, sixteen separate providers. Each is its own entry in `manifest.json` and its own file in
 `providers/`, so Nuvio lists and toggles them individually. They run inside Nuvio on the playing device, so IP-locked
 links work.
 
@@ -15,6 +15,7 @@ links work.
 | Vivarium | no (vivarium.st needs no cookie) |
 | fprime | no (options: Aurora and Astra servers on or off, check the first segment, English subtitles) |
 | Plyx | no (options: extra servers, dubbed servers) |
+| AniCine | no (options: server toggles, audio languages; movies, TV and anime) |
 | SweetFox | no (options: MP4 audio language, list HEVC files, list VidQueen Nightshade) |
 
 Add this in Nuvio as a plugin repository:
@@ -61,5 +62,4 @@ Prints a `http://<ip>:8787/manifest.json` URL for this device or others on your 
 ## Not part of Yosu
 
 The six providers added in 1.1.0 (7Movies, Cno, MoanaTV, Nepu, PopcornMovies, Vivarium) used to be separate repos. Those
-repos are deleted; Yosu is the only place they are published. `nuvio-flystream` (experimental, does not work) and
-`nuvio-anicine` are separate repos and not part of Yosu.
+repos are deleted; Yosu is the only place they are published. AniCine was added in 1.2.9 and its separate repo is deleted too.
