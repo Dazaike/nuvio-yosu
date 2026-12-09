@@ -10,23 +10,32 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 
 ## Providers
 
-| Provider | Setup | Notes |
-|---|---|---|
-| 4KHDHub, UHDMovies, Vidlink, Castle, MovieBlast, MoviesDrive, Movy, frameXTV | none | idiot-proof |
-| 7Movies | none | |
-| Cno | none | option: list every quality as its own entry |
-| MoanaTV | none | subtitles, extra servers, other-language audio |
-| Nepu | **cookie** | needs `cf_clearance` and User-Agent |
-| PopcornMovies | **cookie** | needs `cf_clearance` and User-Agent; option: check servers before listing |
-| Vivarium | none | fast path for titles nobody opened before |
-| fprime | none | Artemis, Aurora, Astra; option: check the first segment |
-| Plyx | none | extra and dubbed servers |
-| SweetFox | none | MP4 audio language, HEVC files |
-| AniCine | none | movies, TV and anime; per-server toggles, audio languages |
-| SnugTV | none | per-server toggles, last-resort Nimbus, subtitles |
-| Ghostflix | none | per-server toggles, including Luna, Quantum, Callisto |
+`(off)` = off by default, `(exp)` = experimental. Server toggles live in each provider's gear.
 
-Two providers want a cookie because Cloudflare decided your TV box is a threat. The other eighteen just work.
+| Provider | Site | Setup | Servers |
+|---|---|---|---|
+| 4KHDHub | 4khdhub.click | none | HubCloud 10Gbps, Direct R2, ZipDisk Server, FSL |
+| UHDMovies | uhdmovies.pink | none | Driveseed (Instant, Cloud), VideoSeed |
+| Vidlink | vidlink.pro | none | HLS and DASH variants by quality |
+| Castle | api.hlowb.com | none | one entry per audio track and quality |
+| MovieBlast | app.cloud-mb.xyz | none | whatever the API names (`server (lang)`) |
+| MoviesDrive | moviesdrives.my | none | HubCloud (FSL, S3, FSLv2, Mega), Direct R2, ZipDisk, Google Drive |
+| Movy | movy.sx | none | Miami, Boise, Reno, Oakland, Vegas, Phoenix, Atlanta, Chicago, Seattle, Austin, Dallas, Portland, Nashville (DASH, ranked last) |
+| frameXTV | framextv.cc | none | giant, bowler, executioner, battle_copter, plus up to 5 the API offers |
+| 7Movies | 7movies.ac | none | BigBang, Evion, Vexon, Orion (HEVC) |
+| Cno | beta.cno.to | none | Auto (Best) plus per-quality entries (toggle); anime Library |
+| MoanaTV | moanatv.lfmx.app | none | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
+| Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
+| PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
+| Vivarium | vivarium.st | none | Poseidon, Hemera, Hermes, Boreas, Zeus, Aura, Orion, Theia, Hyperion, Kratos (exp) |
+| fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
+| Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno; extra (off): Seattle, Chicago, Atlanta, Oakland, Vegas; dubs (off): Munich, Paris |
+| SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Dracula, Vega, Callisto HEVC, Luna), VidQueen (Bloodstone, Amethyst, Nightshade (off)) |
+| AniCine | anicine.live | none | Vidbolt (Orion, Callisto), VaPlayer, Vidrift, Vidstuck (Ursa), Zxcstream (Alatreon), Vumeto (Astra); anime: Zoko, Megaplay, TryEmbed, AnimeTVPlus; slow hosts (off): Vumeto Flux (exp), Filmu (exp); other audio (off): Mikaza |
+| SnugTV | snugtv.one | none | Zephyr, Orbit, Edge, Ember, Comet, Flux, Citadel, Prism (HEVC), Nimbus (last resort) |
+| Ghostflix | ghostflix.st | none | Orion, Stray, Dracula, Vega, Callisto (HEVC), Luna (off), Quantum (exp, off) |
+
+Two providers want a cookie because Cloudflare decided your TV box is a threat. The other eighteen just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 ## Settings (gear on each provider)
 
