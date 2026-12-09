@@ -1,25 +1,29 @@
 // 7Movies (7movies.ac) provider for Nuvio. Promise-based on purpose (no async/await), plain ES5, no WebAssembly / Buffer / TextEncoder.
 //
-// How 7movies.ac plays something (verified by hand, see README):
+// How 7movies.ac plays something (re-verified 2026-12-09):
 //   title page  https://7movies.ac/movie/<tmdb>  ->  /watch page puts an <iframe> on https://embed.vidrift.net/embed2/play#type=movie&id=<tmdb>...
 //   the embed's JS calls  GET https://embed.vidrift.net/api/boot/movie/<tmdb>   (tv: /api/boot/tv/<tmdb>/<season>/<episode>)
-//   and gets JSON  { meta: { bigbangUrl, bigbangSubtitles, vexonUrl, evionUrl, orionStreams, ... } }.
-//   bigbangUrl is a ready-signed, header-free HLS master (fMP4 segments, 8 audio languages, up to 2160p H.264).
-// The embed only hands out streams when the x-embed-parent request header names a whitelisted embedding site (7movies.ac).
-// embed.vidrift.net additionally sits behind a Cloudflare bot rule (403 "Attention Required" unless the request looks like a browser
-// fetch: sec-fetch-mode: cors, and from some HTTP stacks, e.g. Node's, it 403s regardless). The mirror embed.vidrift.in, which the
-// 7movies CSP also lists as a frame source, serves the identical API without that rule, so it is tried first and .net is the fallback.
-// The returned HLS URL itself needs NO headers or cookies.
-//
-// Returns ONE stream, "7Movies - BigBang (Auto)", pointing at the master playlist (the player picks the video variant).
+//   and gets JSON  { meta: { bigbangUrl, bigbangFallback, bigbangSubtitles, evionUrl, vexonUrl, orionStreams[], warmManifests, ... } }.
+// The lanes, as they behave today:
+//   BigBang  meta.bigbangUrl     header-free HLS master (fMP4 segments, many audio languages). Only a few titles, and ONLY when the
+//                                x-embed-parent header is https://vidrift.net (the embed's own site); parent 7movies.ac gets bigbangUrl:"".
+//   Evion    meta.evionUrl       header-free HLS (MPEG-TS, 1080p/720p), TV episodes.
+//   Vexon    meta.vexonUrl       same shape, movies (rare).
+//   Orion    meta.orionStreams[] relative /api/orion/<id>/master.m3u8 (HEVC HLS, ~360-480p) or .../video.mp4 (HEVC, up to 1080p, Range works).
+//                                Needs a Referer on the embed origin, otherwise 403.
+// What blocks non-browser clients: a Cloudflare custom rule on /api/boot answers 403 "Sorry, you have been blocked" to a Chrome-for-Windows
+// User-Agent that does not come from a real Chrome (it was the plugin's old UA, which is why 7Movies went dead). Every non-Chrome UA and
+// the Android Chrome UA pass. embed.vidrift.net additionally blocks Node/OkHttp-like TLS stacks for any UA, so embed.vidrift.in (same
+// API) is tried first. The API also rate-limits to roughly 20 boots a minute per IP (429, retry-after 60).
 
-var EMBEDS = ['https://embed.vidrift.in', 'https://embed.vidrift.net'];   // identical API; .in has no bot rule, .net has
-var PARENT = 'https://7movies.ac';                       // value the site's own page sends as x-embed-parent (the embed whitelists it)
-var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+var EMBEDS = ['https://embed.vidrift.in', 'https://embed.vidrift.net'];   // identical API; .in is the one that answers non-browser stacks
+var PARENT = 'https://vidrift.net';                      // x-embed-parent: the only parent that is also given BigBang; Evion/Orion are identical for 7movies.ac
+var USER_AGENT = 'Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 var REQUEST_TIMEOUT_MS = 12000;
+var MAX_ORION = 4;             // Orion lists one entry per dub (up to ~5); keep the first few
 var WANT_SUBTITLES = true;     // inline ONE English subtitle as a data: URI (the .vtt URLs end in .png, which players do not guess)
 var MAX_SUBTITLE_BYTES = 400000;
-var CACHE_MS = 5 * 60 * 1000;  // signed URLs are good for hours; 5 minutes is plenty for re-opening the same title
+var CACHE_MS = 5 * 60 * 1000;
 var DEBUG = true;
 var T0 = Date.now();
 function log() { if (DEBUG) console.log.apply(console, ['[7Movies +' + (Date.now() - T0) + 'ms]'].concat([].slice.call(arguments))); }
@@ -60,7 +64,7 @@ function withTimeout(p, ms, what) {
   });
 }
 
-// Headers the embed's own JS sends from inside the iframe (same-origin fetch). Without sec-fetch-mode the WAF answers 403.
+// Headers the embed's own JS sends from inside the iframe (same-origin fetch).
 function embedHeaders(embed) {
   return {
     'User-Agent': USER_AGENT,
@@ -79,25 +83,23 @@ function bootPath(mediaType, tmdbId, season, episode) {
   return '/api/boot/movie/' + encodeURIComponent(tmdbId);
 }
 
-// Tries each embed host in order; a host counts as failed on an HTTP error, a network error, or a reply without a bigbangUrl.
+// Tries each embed host in order. A 403 (Cloudflare block page) or network error moves on to the next host; a 429 stops (same backend, would only
+// burn the limit). Resolves { host, meta } or null. Never rejects.
 function boot(mediaType, tmdbId, season, episode) {
-  var path = bootPath(mediaType, tmdbId, season, episode), last = {};
+  var path = bootPath(mediaType, tmdbId, season, episode);
   function attempt(i) {
-    if (i >= EMBEDS.length) return Promise.resolve(last);
-    var host = EMBEDS[i];
+    if (i >= EMBEDS.length) return Promise.resolve(null);
+    var host = EMBEDS[i], status = 0;
     return withTimeout(fetch(host + path, { headers: embedHeaders(host) }), REQUEST_TIMEOUT_MS, host + path).then(function (r) {
+      status = r.status;
       log('HTTP', r.status, host + path);
-      if (!r.ok) throw new Error('boot HTTP ' + r.status);
-      return r.json();
-    }).then(function (j) {
-      var meta = (j && j.meta) || {};
-      if (meta.bigbangUrl) return meta;
-      last = meta;
-      return attempt(i + 1);
+      if (status === 429) { log('rate limited by the embed (429); try again in a minute'); return { stop: true }; }
+      if (!r.ok) throw new Error(status === 403 ? 'blocked by Cloudflare (403)' : 'boot HTTP ' + status);
+      return r.json().then(function (j) { return { host: host, meta: (j && j.meta) || {} }; });
     }).catch(function (e) {
       log('boot failed on', host, String(e && e.message || e));
       return attempt(i + 1);
-    });
+    }).then(function (res) { return res && res.stop ? null : res; });
   }
   return attempt(0);
 }
@@ -136,6 +138,96 @@ function fetchEnglishSubtitle(meta) {
   }).catch(function (e) { log('subtitle ERROR', String(e && e.message || e)); return []; });
 }
 
+// Fetches an HLS master (headers optional) and resolves its text, or '' when it is not a live playlist. Never rejects.
+function probeMaster(url, headers, what) {
+  return withTimeout(fetch(url, { headers: headers }), REQUEST_TIMEOUT_MS, what).then(function (r) {
+    log('HTTP', r.status, what);
+    return r.ok ? r.text() : '';
+  }).then(function (t) { return t && t.indexOf('#EXTM3U') === 0 ? t : ''; }).catch(function (e) {
+    log(what, 'ERROR', String(e && e.message || e));
+    return '';
+  });
+}
+
+// BigBang: header-free, adaptive, many audio languages. Resolves [stream] or [].
+function bigbang(meta) {
+  if (!meta.bigbangUrl) return Promise.resolve([]);
+  return probeMaster(meta.bigbangUrl, { 'User-Agent': USER_AGENT }, 'BigBang master').then(function (master) {
+    if (!master) return [];
+    var audio = audioNames(master), q = heightText(topHeight(master));
+    return fetchEnglishSubtitle(meta).then(function (subs) {
+      return [{
+        name: '7Movies - BigBang (Auto)',
+        title: 'BigBang - ' + q + (audio.length ? ' | ' + audio.length + ' audio' : '') + (subs.length ? ' | subs' : ''),
+        description: 'Source: BigBang CDN via embed.vidrift | adaptive HLS (fMP4, H.264)' + (audio.length ? ' | audio: ' + audio.join(', ') : ''),
+        url: meta.bigbangUrl,
+        quality: q,
+        type: 'hls',
+        headers: { 'User-Agent': USER_AGENT },
+        subtitles: subs
+      }];
+    });
+  });
+}
+
+// Evion / Vexon: header-free HLS (MPEG-TS). Probed once so a dead link is not listed. Resolves [stream] or [].
+function plainHls(label, url) {
+  if (!url) return Promise.resolve([]);
+  return probeMaster(url, { 'User-Agent': USER_AGENT }, label + ' master').then(function (master) {
+    if (!master) return [];
+    var q = heightText(topHeight(master));
+    return [{
+      name: '7Movies - ' + label + ' (' + q + ')',
+      title: label + ' - ' + q + ' | HLS (H.264)',
+      description: 'Source: ' + label + ' via embed.vidrift | HLS',
+      url: url,
+      quality: q,
+      type: 'hls',
+      headers: { 'User-Agent': USER_AGENT },
+      subtitles: []
+    }];
+  });
+}
+
+// Orion: HEVC. HLS entries use the master inlined in meta.warmManifests when present (no extra fetch), otherwise it is probed; mp4 entries get a
+// 1-byte Range probe. Both need Referer = the embed origin. Resolves [stream] or [].
+function orion(host, meta, o) {
+  if (!o || !o.url) return Promise.resolve([]);
+  var url = o.url.charAt(0) === '/' ? host + o.url : o.url;
+  var headers = { 'User-Agent': USER_AGENT, 'Referer': host + '/' };
+  var h = 0, rg = o.rungs || [], i, label = String(o.name || 'Orion').replace(/\s*\u00b7\s*/g, ' ');
+  for (i = 0; i < rg.length; i++) h = Math.max(h, rg[i].height || 0);
+  var isMp4 = o.type === 'mp4' || /\.mp4(\?|$)/.test(url);
+  var warm = !isMp4 && meta.warmManifests && typeof meta.warmManifests[o.url] === 'string' ? meta.warmManifests[o.url] : '';
+  var alive;
+  if (isMp4) {
+    alive = withTimeout(fetch(url, { headers: { 'User-Agent': USER_AGENT, 'Referer': host + '/', 'Range': 'bytes=0-0' } }), REQUEST_TIMEOUT_MS, 'Orion mp4').then(function (r) {
+      log('HTTP', r.status, 'Orion mp4');
+      return r.status === 206 || r.status === 200;
+    }).catch(function (e) { log('Orion mp4 ERROR', String(e && e.message || e)); return false; });
+  } else if (warm.indexOf('#EXTM3U') === 0) {
+    h = h || topHeight(warm);
+    alive = Promise.resolve(true);
+  } else {
+    alive = probeMaster(url, headers, 'Orion master').then(function (m) { if (m) h = h || topHeight(m); return !!m; });
+  }
+  return alive.then(function (ok) {
+    if (!ok) return [];
+    var q = h ? heightText(h) : 'Auto';
+    var s = {
+      name: '7Movies - ' + label + (h ? ' ' + q : '') + ' HEVC',
+      title: label + (h ? ' - ' + q : '') + ' | ' + (isMp4 ? 'MP4' : 'HLS') + ' (HEVC)',
+      description: 'Source: Orion via embed.vidrift | HEVC ' + (isMp4 ? 'MP4' : 'HLS') + ' (needs a Referer header; the player must decode H.265)',
+      url: url,
+      quality: q,
+      headers: headers,
+      subtitles: []
+    };
+    if (!isMp4) s.type = 'hls';
+    return [s];
+  });
+}
+
 var cache = {};
 
 function getStreams(tmdbId, mediaType, season, episode) {
@@ -146,28 +238,16 @@ function getStreams(tmdbId, mediaType, season, episode) {
   if (hit && Date.now() - hit.t < CACHE_MS) { log('cache hit', key); return Promise.resolve(hit.v); }
   T0 = Date.now();
   log('getStreams', tmdbId, type, season, episode);
-  return boot(type, tmdbId, season, episode).then(function (meta) {
-    if (!meta.bigbangUrl) { log('no bigbangUrl (title not on the BigBang CDN, or the embed gate refused x-embed-parent)'); return []; }
-    return withTimeout(fetch(meta.bigbangUrl, { headers: { 'User-Agent': USER_AGENT } }), REQUEST_TIMEOUT_MS, 'master').then(function (r) {
-      log('HTTP', r.status, 'master');
-      return r.ok ? r.text() : '';
-    }).then(function (master) {
-      if (!master || master.indexOf('#EXTM3U') !== 0) { log('master playlist unavailable'); return []; }
-      var h = topHeight(master), audio = audioNames(master), q = heightText(h);
-      return fetchEnglishSubtitle(meta).then(function (subs) {
-        var v = [{
-          name: '7Movies - BigBang (Auto)',
-          title: 'BigBang - ' + q + (audio.length ? ' | ' + audio.length + ' audio' : '') + (subs.length ? ' | subs' : ''),
-          description: 'Source: BigBang CDN via embed.vidrift | adaptive HLS (fMP4, H.264)' + (audio.length ? ' | audio: ' + audio.join(', ') : ''),
-          url: meta.bigbangUrl,
-          quality: q,
-          type: 'hls',
-          headers: { 'User-Agent': USER_AGENT },
-          subtitles: subs
-        }];
-        cache[key] = { t: Date.now(), v: v };
-        return v;
-      });
+  return boot(type, tmdbId, season, episode).then(function (b) {
+    if (!b) { log('no usable embed host (blocked, rate limited, or unreachable)'); return []; }
+    var meta = b.meta, os = (meta.orionStreams || []).slice(0, MAX_ORION), jobs = [bigbang(meta), plainHls('Evion', meta.evionUrl), plainHls('Vexon', meta.vexonUrl)], i;
+    for (i = 0; i < os.length; i++) jobs.push(orion(b.host, meta, os[i]));
+    return Promise.all(jobs).then(function (lists) {
+      var v = [];
+      for (var k = 0; k < lists.length; k++) v = v.concat(lists[k]);
+      log('streams:', v.length);
+      if (v.length) cache[key] = { t: Date.now(), v: v };
+      return v;
     });
   }).catch(function (e) { log('FATAL', String(e && e.message || e)); return []; });
 }

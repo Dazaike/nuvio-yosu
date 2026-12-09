@@ -30,7 +30,15 @@ function settings() {
 // starts challenging this site. Not needed today.
 function siteHeaders() {
   var s = settings();
-  var h = { 'User-Agent': (typeof s.user_agent === 'string' && s.user_agent) ? s.user_agent : CHROME_UA };
+  var h = {
+    'User-Agent': (typeof s.user_agent === 'string' && s.user_agent) ? s.user_agent : CHROME_UA,
+    'Accept': '*/*',
+    'Referer': SITE + '/',
+    'Origin': SITE,
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty'
+  };
   if (typeof s.cf_clearance === 'string' && s.cf_clearance) h.Cookie = 'cf_clearance=' + s.cf_clearance;
   return h;
 }
@@ -116,7 +124,9 @@ function subtitleFor(subPath) {
 
 function playHeaders() {
   var h = siteHeaders();
-  return { 'User-Agent': h['User-Agent'], Cookie: h.Cookie };
+  var o = {};
+  for (var k in h) o[k] = h[k];
+  return o;
 }
 function cleanHeaders(h) {
   var o = {};
@@ -161,7 +171,16 @@ function ownStreams(key, masterText, subs) {
 
 function ownLookup(key) {
   return get('/screen/master/' + key, 'master ' + key).then(function (m) {
-    if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, '')) && /\/screen\/pl\//.test(m.text)) return m.text;
+    if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, '')) && /\/screen\/pl\//.test(m.text)) {
+      // the master is served even for titles whose media is not on the site's servers (variants then answer 404 "Not on our servers"): probe one
+      var vs = parseVariants(m.text);
+      if (!vs.length) return null;
+      return get(vs[0].path, 'variant probe ' + key).then(function (p) {
+        if (p.status === 200 && /^#EXTM3U/.test(p.text.replace(/^\s+/, ''))) return m.text;
+        log('variant playlist ' + p.status + ' ' + key + ' (title not on site servers)');
+        return null;
+      });
+    }
     if (m.status === 200) log('master is not a Server 21 master (anime-style), ' + key);
     else log('master ' + m.status + ' ' + key);
     return null;

@@ -202,8 +202,8 @@ function noteServerDate(r) {
   } catch (e) { }
 }
 
-function plainGet(path, what) {
-  return withTimeout(fetch(SITE + path, { headers: baseHeaders() }), REQUEST_TIMEOUT_MS, what || path).then(function (r) {
+function plainGet(path, what, ms) {
+  return withTimeout(fetch(SITE + path, { headers: baseHeaders() }), ms || REQUEST_TIMEOUT_MS, what || path).then(function (r) {
     noteServerDate(r);
     log('HTTP', r.status, what || path);
     return r;
@@ -211,7 +211,7 @@ function plainGet(path, what) {
 }
 
 // GET with x-ts / x-nonce / x-cv / x-sig headers. `nonce` is '' for endpoints that do not need one; `extra` adds more headers.
-function signedGet(path, nonce, what, extra) {
+function signedGet(path, nonce, what, extra, signal) {
   var ts = String(Math.floor((Date.now() + clockOffsetMs) / 1000));
   var h = baseHeaders();
   h['x-ts'] = ts;
@@ -219,15 +219,17 @@ function signedGet(path, nonce, what, extra) {
   if (nonce) h['x-nonce'] = nonce;
   h['x-sig'] = sign('GET', path, ts, nonce || '');
   for (var k in extra) if (extra.hasOwnProperty(k)) h[k] = extra[k];
-  return withTimeout(fetch(SITE + path, { headers: h }), REQUEST_TIMEOUT_MS, what || path).then(function (r) {
+  return withTimeout(fetch(SITE + path, signal ? { headers: h, signal: signal } : { headers: h }), REQUEST_TIMEOUT_MS, what || path).then(function (r) {
     log('HTTP', r.status, what || path);
     return r;
   });
 }
 
 var powBits = 12;  // proof-of-work difficulty announced by /api/n in its x-b header
-function getNonces() {
-  return plainGet('/api/n', '/api/n').then(function (r) {
+var NONCE_MS = 6000;
+var NONCE_HEDGE_MS = 1500;
+function getNoncesOnce() {
+  return plainGet('/api/n', '/api/n', NONCE_MS).then(function (r) {
     if (r.status === 403) { log('403 from ' + SITE + ': blocked'); return []; }
     try {
       var b = r.headers && r.headers.get && r.headers.get('x-b');
@@ -236,6 +238,25 @@ function getNonces() {
     return r.ok ? r.json() : [];
   }).then(function (a) { return a && a.length ? a : []; })
     .catch(function (e) { log('ERROR /api/n', String(e && e.message || e)); return []; });
+}
+// The site sometimes lets one connection stall for 10+ s while the next one answers in 200 ms, and everything else needs these
+// nonces: when the first request is slow (or failed) a second one is started next to it and the first answer wins.
+function getNonces() {
+  return new Promise(function (resolve) {
+    var done = false, started = 0, pending = 0, hedge = null;
+    function launch() {
+      started++; pending++;
+      getNoncesOnce().then(function (a) {
+        pending--;
+        if (done) return;
+        if (a.length) { done = true; if (hedge) clearTimeout(hedge); resolve(a); }
+        else if (started < 2) launch();
+        else if (pending === 0) { done = true; resolve([]); }
+      });
+    }
+    launch();
+    if (typeof setTimeout === 'function') hedge = setTimeout(function () { if (!done && started < 2) launch(); }, NONCE_HEDGE_MS);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -337,13 +358,16 @@ function fetchSubtitles(query, nonces) {
 // ---------------------------------------------------------------------------------------------------------------------------
 var FAST_PROVIDERS = ['Poseidon', 'Hemera'];
 var FAST_NONCE_AT = 4;      // nonces[0] /api/es, [1] /api/os, [2..3] subtitle downloads, [4..5] here
+var FAST_TIMEOUT_MS = 8000; // headers AND body: a stalled connection must not hold the whole call
+var FAST_GRACE_MS = 1200;   // one provider answered: the other one gets this long to join, then go
 
-function fetchFast(query, nonces) {
+// One request per fast provider with one nonce each (a nonce works once).
+function fastRound(query, nonceFor) {
   if (powBits > POW_MAX_BITS) { log('proof of work too hard (' + powBits + ' bits): no fast path'); return Promise.resolve([]); }
-  return Promise.all(FAST_PROVIDERS.map(function (p, i) {
-    var nonce = nonces[FAST_NONCE_AT + i];
+  return firstThenGrace(FAST_PROVIDERS.map(function (p, i) {
+    var nonce = nonceFor(i);
     if (!nonce) return Promise.resolve([]);
-    return Promise.resolve().then(function () {
+    return withTimeout(Promise.resolve().then(function () {
       var headers = { 'x-way': 'play' };
       if (powBits > 0) {
         var x = powSolve(nonce, powBits);
@@ -351,12 +375,49 @@ function fetchFast(query, nonces) {
         headers['x-pow'] = String(x);
       }
       return signedGet('/api/e?' + query + '&only=' + p, nonce, '/api/e only=' + p, headers);
-    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    }).then(function (r) { return r.ok ? r.json() : null; }), FAST_TIMEOUT_MS, 'fast ' + p).then(function (d) {
       var list = addStreams([], d && d.streams, p);
       log('fast', p, list.length);
       return list;
     }).catch(function (e) { log('fast ERROR', p, String(e && e.message || e)); return []; });
-  })).then(function (lists) { return [].concat.apply([], lists); });
+  }));
+}
+
+// Connections to the site stall now and then (a TLS handshake that takes 5 s or never ends): when nothing came back after
+// FAST_HEDGE_MS, a second round with fresh nonces runs next to the first one; the first round that has sources wins.
+var FAST_HEDGE_MS = 2500;
+function fetchFast(query, nonces) {
+  var a = fastRound(query, function (i) { return nonces[FAST_NONCE_AT + i]; });
+  if (typeof setTimeout !== 'function') return a;
+  return new Promise(function (resolve) {
+    var done = false, rounds = 1, timer = null;
+    function take(list) {
+      if (done) return;
+      if (list.length || --rounds === 0) { done = true; clearTimeout(timer); resolve(list); }
+    }
+    a.then(take);
+    timer = setTimeout(function () {
+      if (done) return;
+      rounds++;
+      log('fast path slow: second round');
+      getNonces().then(function (n) { return fastRound(query, function (i) { return n[i]; }); }).then(take);
+    }, FAST_HEDGE_MS);
+  });
+}
+
+// Resolves with the concatenated lists once all came in, or FAST_GRACE_MS after the first non-empty one (no timers: all of them).
+function firstThenGrace(ps) {
+  return new Promise(function (resolve) {
+    var lists = [], pending = ps.length, timer = null, done = false;
+    function finish() { if (done) return; done = true; if (timer) clearTimeout(timer); resolve([].concat.apply([], lists)); }
+    ps.forEach(function (p) {
+      p.then(function (l) {
+        lists.push(l); pending--;
+        if (!pending) finish();
+        else if (l.length && !timer && typeof setTimeout === 'function') timer = setTimeout(finish, FAST_GRACE_MS);
+      });
+    });
+  });
 }
 
 // Resolves with the first {list, full} whose list has candidates; with an empty list once every one came back empty.
@@ -367,6 +428,17 @@ function firstWithSources(ps) {
     ps.forEach(function (p) {
       p.then(function (v) { if (v.list.length) resolve(v); else miss(); }, miss);
     });
+  });
+}
+
+// Subtitles are a bonus: give them a short grace period once the sources are in, then ship without (no timers: wait as before).
+var SUBS_GRACE_MS = 1500;
+var TOTAL_MS = 16000;       // nothing usable by then: answer empty instead of hanging the caller
+function graceSubs(p) {
+  if (typeof setTimeout !== 'function') return p;
+  return new Promise(function (resolve) {
+    var t = setTimeout(function () { log('subtitles late: continuing without'); resolve([]); }, SUBS_GRACE_MS);
+    p.then(function (v) { clearTimeout(t); resolve(v); });
   });
 }
 
@@ -393,23 +465,25 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
 
   return getNonces().then(function (nonces) {
     log('nonces', nonces.length, 'pow bits', powBits);
-    var subsP = fetchSubtitles(query, nonces), esDone = null;
-    var esP = signedGet('/api/es?' + query, nonces[0] || '', '/api/es').then(function (r) {
+    var subsP = fetchSubtitles(query, nonces), esDone = null, esAbort = typeof AbortController === 'function' ? new AbortController() : null;
+    var esP = signedGet('/api/es?' + query, nonces[0] || '', '/api/es', null, esAbort && esAbort.signal).then(function (r) {
       if (!r.ok) { log('ES failed', r.status); return ''; }
       return r.text();
     }).then(function (text) {
       var events = parseSse(text), all = toCandidates(events);
       log('events', events.length, 'candidates', all.length);
       return { list: all, full: true };
-    }).catch(function (e) { log('ES ERROR', String(e && e.message || e)); return { list: [], full: false }; })
+    }).catch(function (e) { if (!(esAbort && esAbort.signal.aborted)) log('ES ERROR', String(e && e.message || e)); return { list: [], full: false }; })
       .then(function (res) { esDone = res; return res; });
     var fastP = fetchFast(query, nonces).then(function (list) { return { list: list, full: false }; });
 
-    return firstWithSources([esP, fastP]).then(function (first) {
+    return withTimeout(firstWithSources([esP, fastP]), TOTAL_MS, 'sources').then(function (first) {
       if (!first.list.length) { log('no sources (empty reply usually means a stale VIV_CV/VIV_CVKEY pair: run tools/refresh-vivarium.js)'); return { v: [], full: false }; }
-      return subsP.then(function (subs) {
+      return graceSubs(subsP).then(function (subs) {
         // the subtitle downloads take a moment: if /api/es (a warm title) finished meanwhile, its list has every provider
         var res = !first.full && esDone && esDone.list.length ? esDone : first, all = res.list;
+        // A cold title keeps /api/es open for ~30 s; a few of those in a row make the site stall every new connection from this IP.
+        if (!esDone && esAbort) { log('closing /api/es'); esAbort.abort(); }
         log(res.full ? 'sources from /api/es' : 'sources from the fast path', all.length);
         all.sort(function (a, b) { return (orderIdx(a.provider) - orderIdx(b.provider)) || (score(b, subs.length) - score(a, subs.length)); });
         var best = all[0];

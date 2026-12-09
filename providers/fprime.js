@@ -1,21 +1,32 @@
 // fprime (fprime.at) local scraper for Nuvio.
-// fprime.at is a Vite/React shell (TMDB ids in its routes). Its player asks two backends for a stream and this plugin asks them directly:
-//   Aurora: storage.insidethisplaceiswarm.cc/content/<movie/ID | tv/ID/S/E>, signed with a per-session HMAC (v2 handshake), up to 2160p
-//   Astra : serverone.insidethisplaceiswarm.cc/astra?tmdbId=...  -> AES-256-GCM sealed URL -> stream.hls.lol HLS
-// Both HLS URLs need a Referer of the site. See README.md for the chain. Runs in QuickJS: no Buffer / TextEncoder / crypto.subtle /
-// WebAssembly / setTimeout / crypto-js (the crypto is plain JS below). Plain ES5 promise chains. Never throws or rejects.
+// fprime.at is a Vite/React shell (TMDB ids in its routes). Its player asks three backends for a stream and this plugin asks them directly:
+//   Artemis: shegu.hls.lol /seed -> proof of work -> /open (request and answer sealed with HMAC-SHA256 + AES-256-CTR) -> HLS on totallyacdn.fun
+//   Aurora : storage.insidethisplaceiswarm.cc/content/<movie/ID | tv/ID/S/E>, signed with a per-session HMAC (v2 handshake), up to 2160p
+//   Astra  : serverone.insidethisplaceiswarm.cc/astra?tmdbId=...  -> AES-256-GCM sealed URL -> stream.hls.lol HLS (segments on aspera.transcode.cfd)
+// The servers are asked one after the other, quickest first, and each one's HLS is checked (master, variant, first segment) before it is listed. Aurora and Astra
+// want a Referer of the site, so every stream carries one. See README.md for the chain. Runs in QuickJS: no Buffer / TextEncoder /
+// crypto.subtle / WebAssembly / setTimeout / crypto-js (the crypto is plain JS below). Plain ES5 promise chains. Never throws or rejects.
 
 var FP_TAG = '[fprime]';
 var FP_ORIGIN = 'https://fprime.at';
 var FP_REFERER = 'https://fprime.at/';
+var FP_ARTEMIS = 'https://shegu.hls.lol';
 var FP_ASTRA_URL = 'https://serverone.insidethisplaceiswarm.cc/astra';
 var FP_STORE = 'https://storage.insidethisplaceiswarm.cc';
 var FP_SUBS_URL = 'https://subs.amnestyinternational.dev/subs';
 var FP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
-// Build constants of the site's public player bundle (re-extract with tools/extract-constants.js when the site rotates them).
+// Build constants of the site's public player bundle (the Watch-*.js chunk of fprime.at); they change when the bundle is rebuilt.
 var FP_ASTRA_KEY = 'cc668a8304b57864709efdfc0051a619e146c0c8b486f190a06d1c1cf96af698';
 var FP_SEED = '9ffe87cc9d08c07d06514dda26178f231461ddd11af17847988e5faccfc61cc7';
-var FP_BUDGET_MS = 32000;          // no new hop starts after this (the host kills the whole call at 45 s)
+// Artemis key: the 32 bytes the bundle computes (function $f) from two tables of eight constants; the same value on every load.
+var FP_ARTEMIS_KEY = '9158f07bf8059dee0022e1a49141e3107f405d49515001724feeb943cdff3e10';
+// Aurora's answer still names totallyacdn.cc, which has no DNS records any more; the same signed URL is served by totallyacdn.fun (the host
+// Artemis streams from). The alias is only tried when the first host fails to answer.
+var FP_DEAD_HOST = 'totallyacdn.cc';
+var FP_LIVE_HOST = 'totallyacdn.fun';
+var FP_BUDGET_MS = 14000;          // no new hop starts after this (the host kills the whole call at 45 s, and the phone's fetch can block 30 s per hop)
+var FP_HOP_MS = 10000;             // longest one request may take where the runtime has timers (the home box); capped by what is left of the budget
+var FP_POW_MAX = 300000;           // proof-of-work tries before giving up (the server asks for about 2^10)
 var FP_CACHE_MS = 5 * 60 * 1000;
 var FP_CACHE = {};
 var FP_SESSION = null;
@@ -46,17 +57,24 @@ function fpRandHex(n) {
 // ---------------------------------------------------------------- http (fetch is a blocking native call on the device: hops add up)
 function fpHttp(ctx, url, opts) {
   opts = opts || {};
-  if (Date.now() > ctx.deadline) return Promise.reject(new Error('budget'));
-  var headers = {};
-  var k;
+  var left = ctx.deadline - Date.now();
+  if (left < 1500) return Promise.reject(new Error('budget'));
+  var headers = {}, k, stop = function () {};
   for (k in (opts.headers || {})) headers[k] = opts.headers[k];
   if (!headers['User-Agent']) headers['User-Agent'] = FP_UA;
   var o = { method: opts.method || 'GET', headers: headers };
   if (opts.body !== undefined) o.body = opts.body;
+  // a hop that hangs is cut off where there are timers (the home box); the device's fetch is blocking and has its own 20/30 s limits
+  if (typeof AbortController === 'function' && typeof setTimeout === 'function') {
+    var ctl = new AbortController(), timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, Math.min(FP_HOP_MS, left));
+    o.signal = ctl.signal;
+    stop = function () { clearTimeout(timer); };
+  }
   ctx.hops++;
   return fetch(url, o).then(function (r) {
+    if (opts.binary) return r.arrayBuffer().then(function (b) { return { status: r.status, bytes: Array.prototype.slice.call(new Uint8Array(b)) }; });
     return r.text().then(function (t) { return { status: r.status, text: t }; });
-  });
+  }).then(function (v) { stop(); return v; }, function (e) { stop(); throw e; });
 }
 function fpSiteHeaders() { return { Referer: FP_REFERER, Origin: FP_ORIGIN }; }
 
@@ -105,14 +123,11 @@ function fpBytesHex(b) {
   for (i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
   return s;
 }
-function fpSha256(bytes) {
-  var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-  var len = bytes.length, bitHi = Math.floor(len / 0x20000000), bitLo = (len << 3) >>> 0;
-  var m = bytes.slice();
-  m.push(0x80);
-  while (m.length % 64 !== 56) m.push(0);
-  m.push((bitHi >>> 24) & 255, (bitHi >>> 16) & 255, (bitHi >>> 8) & 255, bitHi & 255, (bitLo >>> 24) & 255, (bitLo >>> 16) & 255, (bitLo >>> 8) & 255, bitLo & 255);
-  var w = new Array(64), o, i;
+var FP_H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+var FP_W = new Array(64);
+// compress every 64-byte block of m into the 8-word state h (in place)
+function fpSha256Blocks(h, m) {
+  var w = FP_W, o, i;
   for (o = 0; o < m.length; o += 64) {
     for (i = 0; i < 16; i++) w[i] = ((m[o + i * 4] << 24) | (m[o + i * 4 + 1] << 16) | (m[o + i * 4 + 2] << 8) | m[o + i * 4 + 3]) | 0;
     for (i = 16; i < 64; i++) {
@@ -132,9 +147,31 @@ function fpSha256(bytes) {
     h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
     h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
   }
-  var out = [];
+  return h;
+}
+// `tail` (the message bytes not yet compressed) + 0x80 + zeros + the bit length of the whole message, which is `total` bytes long
+function fpSha256Pad(tail, total) {
+  var m = tail.slice(), hi = Math.floor(total / 0x20000000), lo = (total << 3) >>> 0;
+  m.push(0x80);
+  while (m.length % 64 !== 56) m.push(0);
+  m.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+  return m;
+}
+function fpSha256(bytes) {
+  var h = fpSha256Blocks(FP_H0.slice(), fpSha256Pad(bytes, bytes.length)), out = [], i;
   for (i = 0; i < 8; i++) out.push((h[i] >>> 24) & 255, (h[i] >>> 16) & 255, (h[i] >>> 8) & 255, h[i] & 255);
   return out;
+}
+// Proof of work: the smallest n for which SHA-256(seed + ':' + n) starts with `bits` zero bits, as a string (null after FP_POW_MAX tries).
+// The seed part is compressed once; each try then costs a single block.
+function fpWork(seed, bits) {
+  var pre = fpUtf8(seed + ':'), full = pre.length - pre.length % 64, mid = fpSha256Blocks(FP_H0.slice(), pre.slice(0, full)), rest = pre.slice(full), n, d, h;
+  for (n = 0; n < FP_POW_MAX; n++) {
+    d = fpUtf8(String(n));
+    h = fpSha256Blocks(mid.slice(), fpSha256Pad(rest.concat(d), pre.length + d.length));
+    if (Math.clz32(h[0] >>> 0) >= bits) return String(n);
+  }
+  return null;
 }
 function fpHmac(keyBytes, msgBytes) {
   if (keyBytes.length > 64) keyBytes = fpSha256(keyBytes);
@@ -191,17 +228,21 @@ function fpAesBlock(w, input) {        // encrypt one 16-byte block
   return s;
 }
 
+// AES-256-CTR over a byte array; `block` is the 16-byte start counter block, counted up as one big-endian number.
+function fpCtr(keyBytes, block, data) {
+  var w = fpAes256Keys(keyBytes), ctr = block.slice(), out = [], i, j, k, ks;
+  for (i = 0; i < data.length; i += 16) {
+    ks = fpAesBlock(w, ctr);
+    for (j = 0; j < 16 && i + j < data.length; j++) out.push(data[i + j] ^ ks[j]);
+    for (k = 15; k >= 0; k--) { ctr[k] = (ctr[k] + 1) & 255; if (ctr[k] !== 0) break; }
+  }
+  return out;
+}
 // AES-256-GCM decrypt of "iv(12) | ciphertext | tag(16)" (hex) to a string. GCM encrypts with CTR starting at counter 2 (J0 = iv|1); the tag is not
 // checked, callers validate the plaintext instead. keyBytes is a 32-byte array.
 function fpGcmDecrypt(keyBytes, dataHex) {
   var iv = fpHexBytes(dataHex.substr(0, 24)), ct = fpHexBytes(dataHex.substring(24, dataHex.length - 32));
-  var w = fpAes256Keys(keyBytes), out = [], ctr = 2, i, j, ks;
-  for (i = 0; i < ct.length; i += 16) {
-    ks = fpAesBlock(w, iv.concat([(ctr >>> 24) & 255, (ctr >>> 16) & 255, (ctr >>> 8) & 255, ctr & 255]));
-    for (j = 0; j < 16 && i + j < ct.length; j++) out.push(ct[i + j] ^ ks[j]);
-    ctr++;
-  }
-  return fpUtf8Decode(out);
+  return fpUtf8Decode(fpCtr(keyBytes, iv.concat([0, 0, 0, 2]), ct));
 }
 
 // Aurora session (v2 handshake): POST {c,ts,n,s} -> sealed {sid, skey, exp, now}. Reused until a minute before it expires.
@@ -262,6 +303,38 @@ function fpAstra(ctx) {
   });
 }
 
+// Artemis (shegu.hls.lol). GET /seed -> "<random>.<bits>.<time>.<random>"; the caller finds a number n so that SHA-256(seed:n) starts with `bits` zero
+// bits, then POSTs the request to /open sealed as iv(16) | AES-256-CTR(JSON) | HMAC("up" | iv | data). The two keys are HMACs of the fixed key over
+// "e"|seed|n (cipher) and "a"|seed|n (MAC); the answer comes back sealed the same way with "down" and holds {found, url}.
+function fpArtemis(ctx) {
+  var seed, kEnc, kMac;
+  return fpHttp(ctx, FP_ARTEMIS + '/seed', { headers: fpSiteHeaders() }).then(function (r) {
+    seed = r.text.replace(/^\s+|\s+$/g, '');
+    var bits = +seed.split('.')[1];
+    if (r.status !== 200 || !(bits >= 1 && bits <= 20) || bits % 1 !== 0) throw new Error('seed ' + r.status);
+    var work = fpWork(seed, bits);
+    if (work === null) throw new Error('work');
+    var key = fpHexBytes(FP_ARTEMIS_KEY), s = fpUtf8(seed), n = fpUtf8(work);
+    kEnc = fpHmac(key, fpUtf8('e').concat(s, n));
+    kMac = fpHmac(key, fpUtf8('a').concat(s, n));
+    var p = { t: ctx.mediaType, i: ctx.tmdbId };
+    if (ctx.mediaType === 'tv') { p.s = String(ctx.season); p.e = String(ctx.episode); }
+    var iv = fpHexBytes(fpRandHex(32)), ct = fpCtr(kEnc, iv, fpUtf8(JSON.stringify(p)));
+    var h = fpSiteHeaders();
+    h['Content-Type'] = 'application/octet-stream';
+    h['X-Ar-Seed'] = seed;
+    h['X-Ar-Work'] = work;
+    return fpHttp(ctx, FP_ARTEMIS + '/open', { method: 'POST', headers: h, body: new Uint8Array(iv.concat(ct, fpHmac(kMac, fpUtf8('up').concat(iv, ct)))), binary: true });
+  }).then(function (r) {
+    var b = r.bytes;
+    if (r.status !== 200 || b.length < 48) throw new Error('open ' + r.status);
+    var d = b.slice(0, 16), v = b.slice(16, b.length - 32);
+    if (fpBytesHex(b.slice(b.length - 32)) !== fpBytesHex(fpHmac(kMac, fpUtf8('down').concat(d, v)))) throw new Error('open tag');
+    var j = fpParse(fpUtf8Decode(fpCtr(kEnc, d, v)));
+    return j && j.found === true && typeof j.url === 'string' && /^https?:\/\//.test(j.url) ? { name: 'Artemis', url: j.url } : null;
+  });
+}
+
 // ---------------------------------------------------------------- HLS check
 function fpParseMaster(text, base) {
   var lines = text.split(/\r?\n/), vars = [], i;
@@ -285,10 +358,26 @@ function fpQuality(w, h) {
 }
 function fpHeight(q) { var m = /^(\d+)p/.exec(q || ''); return m ? +m[1] : 0; }
 
+// the dead CDN host's URL on the live host ('' for any other URL)
+function fpAlias(url) {
+  var dead = '//' + FP_DEAD_HOST + '/';
+  return url.indexOf(dead) > 0 ? url.replace(dead, '//' + FP_LIVE_HOST + '/') : '';
+}
+// first hop of a check; a host that does not answer is retried on its alias (and the source keeps the alias URL)
+function fpMaster(ctx, src, H) {
+  return fpHttp(ctx, src.url, { headers: H }).catch(function (err) {
+    var alt = fpAlias(src.url);
+    if (!alt) throw err;
+    fpLog(src.name + ': ' + fpMsg(err) + ' on ' + FP_DEAD_HOST + ', trying ' + FP_LIVE_HOST);
+    src.url = alt;
+    return fpHttp(ctx, alt, { headers: H });
+  });
+}
+
 // master -> (deep) variant playlist -> first segment. A source that fails any step is dropped (some titles list a playlist whose files 404).
 function fpCheck(ctx, src, deep) {
   var H = fpSiteHeaders(), vars;
-  return fpHttp(ctx, src.url, { headers: H }).then(function (r) {
+  return fpMaster(ctx, src, H).then(function (r) {
     if (r.status !== 200 || r.text.replace(/^\s+/, '').indexOf('#EXTM3U') !== 0) throw new Error('master ' + r.status);
     vars = fpParseMaster(r.text, src.url);
     var best = vars[0];
@@ -321,17 +410,15 @@ function fpCheck(ctx, src, deep) {
   });
 }
 
-function fpServer(ctx, resolver, deep) {
-  var name = '';
+function fpServer(ctx, name, resolver, deep) {
   return resolver(ctx).then(function (src) {
-    if (!src) { fpLog('not available on this server'); return null; }
-    name = src.name;
+    if (!src) { fpLog(name + ': not available'); return null; }
     return fpCheck(ctx, src, deep);
   }).then(function (src) {
     if (src) fpLog(src.name + ': ok ' + src.quality);
     return src;
   }).catch(function (e) {
-    fpLog((name || 'server') + ' failed: ' + fpMsg(e));
+    fpLog(name + ' failed: ' + fpMsg(e));
     return null;
   });
 }
@@ -348,7 +435,6 @@ function fpSubtitles(ctx) {
     var out = [];
     return en.slice(0, 2).reduce(function (p, s) {
       return p.then(function () {
-        if (Date.now() - ctx.t0 > 26000) return;
         return fpHttp(ctx, s.url, { headers: fpSiteHeaders() }).then(function (t) {
           if (t.status !== 200 || t.text.length < 200 || t.text.length > 600000 || t.text.charAt(0) === '<') return;
           out.push({ url: 'data:application/x-subrip;charset=utf-8,' + encodeURIComponent(t.text), lang: 'en', label: out.length ? 'English ' + (out.length + 1) : 'English' });
@@ -360,7 +446,7 @@ function fpSubtitles(ctx) {
 
 // ---------------------------------------------------------------- list
 function fpToStreams(found, subs) {
-  var list = found.slice().sort(function (a, b) { return fpHeight(b.quality) - fpHeight(a.quality); });   // stable: Aurora stays ahead of Astra on ties
+  var list = found.slice().sort(function (a, b) { return fpHeight(b.quality) - fpHeight(a.quality); });   // stable: on ties the earlier server (Artemis, Aurora, Astra) stays ahead
   function make(s, name) {
     return { name: name, title: s.name + ' - ' + s.quality + ' - HLS', url: s.url, quality: s.quality, headers: fpSiteHeaders(), subtitles: subs };
   }
@@ -370,20 +456,27 @@ function fpToStreams(found, subs) {
   return out;
 }
 
+// One server after the other, quickest first: the device's fetch blocks the whole runtime, so a slow server must never sit in front of one that works.
+// `start` is how late (ms after the call began) a server may still be started. The subtitles are fetched as soon as one server has a stream, so a
+// slow server after it cannot use up their time (Aurora's backend needs 5 to 10 s now and then for a title it has not served lately).
 function fpRun(ctx) {
-  var found = [], deep = fpFlag('deep_check', true);
-  var jobs = [];
-  if (fpFlag('aurora', true)) jobs.push({ name: 'Aurora', fn: fpAurora, max: 40000 });
-  if (fpFlag('astra', true)) jobs.push({ name: 'Astra', fn: fpAstra, max: 24000 });
+  var found = [], subs = [], gotSubs = false, deep = fpFlag('deep_check', true), jobs = [];
+  function add(s) {
+    if (!s) return;
+    found.push(s);
+    if (gotSubs || !fpFlag('subtitles', true)) return;
+    gotSubs = true;
+    return fpSubtitles(ctx).then(function (list) { subs = list; });
+  }
+  if (fpFlag('artemis', true)) jobs.push({ name: 'Artemis', fn: fpArtemis, start: FP_BUDGET_MS });
+  if (fpFlag('aurora', true)) jobs.push({ name: 'Aurora', fn: fpAurora, start: 7000 });
+  if (fpFlag('astra', true)) jobs.push({ name: 'Astra', fn: fpAstra, start: 8000 });
   return jobs.reduce(function (p, job) {
     return p.then(function () {
-      if (Date.now() - ctx.t0 > job.max) { fpLog('skip ' + job.name + ' (time)'); return; }
-      return fpServer(ctx, job.fn, deep).then(function (s) { if (s) found.push(s); });
+      if (Date.now() - ctx.t0 > job.start) { fpLog('skip ' + job.name + ' (time)'); return; }
+      return fpServer(ctx, job.name, job.fn, deep).then(add);
     });
-  }, Promise.resolve()).then(function () {
-    if (!found.length || !fpFlag('subtitles', true)) return [];
-    return fpSubtitles(ctx);
-  }).then(function (subs) { return fpToStreams(found, subs); });
+  }, Promise.resolve()).then(function () { return fpToStreams(found, subs); });
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
@@ -418,12 +511,13 @@ function getStreams(tmdbId, mediaType, season, episode) {
 function onSettings() {
   return [
     { type: 'header', label: 'Servers' },
+    { type: 'toggle', key: 'artemis', label: 'Artemis', description: 'Usually 1080p H.264 with AAC (and sometimes E-AC-3) audio, several audio tracks on some titles. The quickest server.', defaultValue: true },
     { type: 'toggle', key: 'aurora', label: 'Aurora', description: 'The 4K server: up to 2160p, some titles are H.265 at the top rung. Listed first when it has the higher quality.', defaultValue: true },
-    { type: 'toggle', key: 'astra', label: 'Astra', description: 'Plain MPEG-TS HLS, usually 720p to 1080p. Also has titles Aurora lacks, but its answer for an unknown title can take several seconds.', defaultValue: true },
+    { type: 'toggle', key: 'astra', label: 'Astra', description: 'Plain MPEG-TS HLS, usually 720p to 1080p. Its segment host has been refusing every request lately, in which case the first-segment check drops it.', defaultValue: true },
     { type: 'header', label: 'Checks' },
     { type: 'toggle', key: 'deep_check', label: 'Check the first segment', description: 'Before listing a server, fetch its variant playlist and the first segment (2 extra requests per server) so titles whose files are missing do not show up as dead links.', defaultValue: true },
     { type: 'toggle', key: 'subtitles', label: 'English subtitles', description: 'Adds up to two English subtitle files (one extra request each).', defaultValue: true },
-    { type: 'info', label: 'No cookie or login is needed. Both servers need a Referer of fprime.at, which every stream carries.' }
+    { type: 'info', label: 'No cookie or login is needed. Aurora and Astra need a Referer of fprime.at, which every stream carries.' }
   ];
 }
 
