@@ -1,0 +1,212 @@
+// Ghostflix (ghostflix.st) provider for Nuvio. Plain ES5 + promise chains: no async/await, Buffer, TextEncoder, crypto, WebAssembly.
+//
+// ghostflix.st is an aggregator front end. Its default "Direct" mode is an iframe on vidbolt.st, which resolves a TMDB id to
+// 7 servers (Orion, Callisto, Luna, Quantum, Vega, Dracula, Stray). This plugin talks to the same two vidbolt.st endpoints
+// the iframe uses:
+//   1. GET  https://vidbolt.st/movie/<tmdb>  (TV: /tv/<tmdb>/<season>/<episode>)  -> page with a per-title token (window.__vbTok)
+//   2. GET  https://vidbolt.st/api/resolve?type=..&id=..[&season=..&episode=..][&only=<server>]  header x-vb-token
+// Returns "Ghostflix - Auto (Best)" first, then one entry per working server/quality.
+//
+// Nuvio's QuickJS fetch is synchronous under the hood, so requests run one after another (a chain with a time budget), never as
+// a Promise.all fan-out that could blow the 45 s kill on titles the site does not have.
+
+var BASE = 'https://vidbolt.st';
+var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// Headers every stream needs: the proxy hosts (*.vidbolt.xyz) are behind a Cloudflare bot rule that wants a browser User-Agent,
+// and Orion's origin (img.rousav.tech) answers 403 on every nested playlist unless the request carries a vidbolt Referer.
+var STREAM_HEADERS = { 'User-Agent': UA, 'Referer': BASE + '/', 'Origin': BASE };
+
+var SERVERS = ['orion', 'stray', 'dracula', 'vega', 'luna', 'callisto', 'quantum'];   // request order = importance
+var LABEL = { orion: 'Orion', callisto: 'Callisto', luna: 'Luna', quantum: 'Quantum', vega: 'Vega', dracula: 'Dracula', stray: 'Stray' };
+// Added to the pick score (see pickScore). Measured with node test/node-test.js, see README.
+var BONUS = { orion: 60, stray: 0, dracula: -30, vega: -10, luna: -50, callisto: 0, quantum: -400 };
+var HEVC_PENALTY = 400;
+
+var BUDGET_MS = 13000;     // no new request after this much time
+var CACHE_MS = 5 * 60 * 1000;
+var MAX_SUBTITLES = 2;
+var DEBUG = true;
+var T0 = Date.now();
+function log() { if (DEBUG) console.log.apply(console, ['[Ghostflix +' + (Date.now() - T0) + 'ms]'].concat([].slice.call(arguments))); }
+
+var cache = {};
+
+function settings() { return (typeof SCRAPER_SETTINGS !== 'undefined' && SCRAPER_SETTINGS) || {}; }
+function flag(v, dflt) { return v === undefined || v === null || v === '' ? dflt : (v === true || v === 'true'); }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+function loadPage(path) {
+  return fetch(BASE + '/' + path, { headers: { 'User-Agent': UA, 'Accept': 'text/html', 'Sec-Fetch-Dest': 'iframe' } }).then(function (r) {
+    if (!r.ok) { log('page', path, 'status', r.status); return { token: null, servers: null }; }
+    return r.text().then(function (html) {
+      var tok = /__vbTok\s*=\s*"([^"]+)"/.exec(html);
+      var servers = null;
+      var m = /window\.__VB__=(\{[\s\S]*?\});window\.__vbTok/.exec(html);
+      if (m) { try { servers = JSON.parse(m[1]).servers.map(function (s) { return s.id; }); } catch (e) { servers = null; } }
+      return { token: tok ? tok[1] : null, servers: servers };
+    });
+  }).catch(function (e) { log('page ERROR', String(e && e.message || e)); return { token: null, servers: null }; });
+}
+
+// resolves to { status, stream }  (stream null when the server has none)
+function resolve(page, query, path, only) {
+  var headers = { 'User-Agent': UA, 'Accept': '*/*', 'Referer': BASE + '/' + path, 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin' };
+  if (page.token) headers['x-vb-token'] = page.token;
+  return fetch(BASE + '/api/resolve?' + query + (only ? '&only=' + only : ''), { headers: headers }).then(function (r) {
+    if (!r.ok) return { status: r.status, stream: null, retryAfter: parseInt(r.headers.get('retry-after'), 10) || 10 };
+    return r.json().then(function (j) { return { status: 200, stream: j && j.stream && j.stream.sources && j.stream.sources.length ? j.stream : null }; });
+  }).catch(function (e) { log('resolve ERROR', only || 'default', String(e && e.message || e)); return { status: 0, stream: null }; });
+}
+
+// vidbolt.st answers HTTP 429 (Retry-After: 10) after about 9 API calls in 10 s. There is no setTimeout in the runtime and fetch is
+// synchronous there anyway, so the one retry we allow (only for the first call of a title) waits by spinning on the clock.
+function pause(ms) { var end = Date.now() + ms; while (Date.now() < end) { /* wait */ } }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+var HEIGHTS = [[2000, '2160p'], [1000, '1080p'], [700, '720p'], [450, '480p'], [0, '360p']];
+function labelFor(px) { for (var i = 0; i < HEIGHTS.length; i++) if (px >= HEIGHTS[i][0]) return HEIGHTS[i][1]; return '360p'; }
+function heightOf(label) { var m = /(\d{3,4})p/i.exec(label || ''); return m ? +m[1] : (/4k/i.test(label || '') ? 2160 : 0); }
+
+// Reads the master playlist the API ships inline: best resolution (width aware, so 1920x800 is 1080p), audio names.
+function readMaster(text) {
+  var px = 0, audios = [], re = /RESOLUTION=(\d+)x(\d+)/g, m;
+  text = text || '';
+  while ((m = re.exec(text))) px = Math.max(px, +m[2], Math.round(+m[1] * 9 / 16));
+  var are = /#EXT-X-MEDIA:TYPE=AUDIO[^\n]*?NAME="([^"]+)"/g;
+  while ((m = are.exec(text))) audios.push(m[1].replace(/^\d+\.\s*/, ''));
+  return { quality: px ? labelFor(px) : '', audios: audios, subs: /TYPE=SUBTITLES/.test(text) };
+}
+
+function describe(server, src) {
+  var info = src.kind === 'hls' ? readMaster(src.master) : { quality: '', audios: [], subs: false };
+  var q = /^\d+p$/i.test(src.quality || '') ? src.quality : (/4k/i.test(src.quality || '') ? '2160p' : (info.quality || ''));
+  return { server: server, url: src.url, kind: src.kind, quality: q, height: heightOf(q), hevc: !!src.hevc, language: src.language || '', audios: info.audios, subsInMaster: info.subs };
+}
+
+function pickScore(c) { return Math.min(c.height || 480, 1080) + (c.kind === 'hls' ? 20 : 0) + (BONUS[c.server] || 0) - (c.hevc ? HEVC_PENALTY : 0) - (c.dub ? 2000 : 0); }
+
+function toStream(c, name, subs) {
+  var bits = [];
+  bits.push(c.quality || 'Auto');
+  bits.push(c.kind === 'hls' ? 'HLS' : String(c.kind || '').toUpperCase());
+  if (c.hevc) bits.push('HEVC');
+  if (c.audios.length > 1) bits.push(c.audios.length + ' audio');
+  else if (c.language) bits.push(c.language);
+  var s = { name: name || ('Ghostflix - ' + (LABEL[c.server] || c.server) + (c.showLang && c.language ? ' ' + c.language : '') + (c.multi ? ' ' + c.quality : '')), title: bits.join(' · '), url: c.url, quality: c.quality || 'Auto', headers: STREAM_HEADERS };
+  if (subs && subs.length) s.subtitles = subs;
+  return s;
+}
+
+function pickSubtitles(streams) {
+  var out = [], seen = {};
+  streams.forEach(function (st) {
+    (st.subtitles || []).forEach(function (s) {
+      if (out.length >= MAX_SUBTITLES || !s || !s.url || seen[s.url]) return;
+      if (!/^en/i.test(s.lang || s.label || '')) return;
+      seen[s.url] = 1;
+      out.push({ url: s.url, lang: 'en', label: 'English' + (out.length ? ' ' + (out.length + 1) : '') });
+    });
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+function fetchStreams(tmdbId, mediaType, season, episode) {
+  T0 = Date.now();
+  var id = String(tmdbId == null ? '' : tmdbId).trim();
+  if (!/^\d{1,9}$/.test(id)) { log('bad id', id); return Promise.resolve([]); }
+  var isTv = mediaType === 'tv';
+  var s = parseInt(season, 10), e = parseInt(episode, 10);
+  if (isTv) { if (!(s >= 0)) s = 1; if (!(e >= 0)) e = 1; }
+  var path = isTv ? 'tv/' + id + '/' + s + '/' + e : 'movie/' + id;
+  var query = 'type=' + (isTv ? 'tv' : 'movie') + '&id=' + id + (isTv ? '&season=' + s + '&episode=' + e : '');
+  var cfg = settings();
+  var wantHevc = flag(cfg.hevc, true), wantQuantum = flag(cfg.quantum, false), wantLuna = flag(cfg.luna, false), showAll = flag(cfg.show_all, true), wantSubs = flag(cfg.subtitles, true);
+  function skipped(srv) { return (srv === 'callisto' && !wantHevc) || (srv === 'quantum' && !wantQuantum) || (srv === 'luna' && !wantLuna); }
+  var cands = [], rawSubs = [], got = {}, stop = false;
+  log('getStreams', id, mediaType, isTv ? s + 'x' + e : '');
+
+  function add(stream) {
+    if (!stream || got[stream.server]) return;
+    got[stream.server] = 1;
+    var list = stream.sources.map(function (src) { return describe(stream.server, src); });
+    list.sort(function (a, b) { return b.height - a.height; });
+    // English (or untagged) sources keep every quality >= 480p; every other language keeps only its best one
+    var langSeen = {}, keep = list.filter(function (c) {
+      var en = !c.language || /english/i.test(c.language);
+      if (en) return c.height >= 480 || !langSeen['*'] && (langSeen['*'] = 1);
+      if (langSeen[c.language]) return false;
+      langSeen[c.language] = 1; return true;
+    });
+    var langs = {}; keep.forEach(function (c) { langs[c.language || ''] = 1; });
+    var multiLang = Object.keys(langs).length > 1;
+    var perLang = {}; keep.forEach(function (c) { perLang[c.language || ''] = (perLang[c.language || ''] || 0) + 1; });
+    keep.forEach(function (c) { c.showLang = multiLang; c.multi = perLang[c.language || ''] > 1; c.dub = !!c.language && !/english/i.test(c.language); cands.push(c); });
+    if (stream.subtitles && stream.subtitles.length) rawSubs.push({ subtitles: stream.subtitles });
+    log('server', stream.server, keep.map(function (c) { return c.kind + ' ' + c.quality + (c.language ? ' ' + c.language : ''); }).join(', '));
+  }
+
+  return loadPage(path).then(function (page) {
+    var order = (page.servers && page.servers.length ? SERVERS.filter(function (x) { return page.servers.indexOf(x) >= 0; }) : SERVERS)
+      .filter(function (x) { return skipped(x) === false; });
+    // 1) site default: also proves the title exists. null -> nothing to look for on the other servers (that call can take ~9 s).
+    return resolve(page, query, path, null).then(function (r) {
+      if (r.status !== 429 || Date.now() - T0 > 4000) return r;
+      log('rate limited, waiting', r.retryAfter, 's for one retry');
+      pause(r.retryAfter * 1000 + 300);
+      return resolve(page, query, path, null);
+    }).then(function (r) {
+      if (r.status === 429) stop = true;
+      if (!r.stream) { log('default resolve:', r.status === 429 ? 'rate limited' : 'no stream'); return []; }
+      var first = r.stream.server;
+      if (!skipped(first)) add(r.stream);
+      // 2) every other server, one at a time, in importance order, until the time budget runs out
+      var chain = Promise.resolve();
+      order.forEach(function (srv) {
+        if (srv === first) return;
+        chain = chain.then(function () {
+          if (stop || Date.now() - T0 > BUDGET_MS) return null;
+          return resolve(page, query, path, srv).then(function (x) {
+            if (x.status === 429) { stop = true; log('rate limited at', srv); }
+            if (x.stream && x.stream.server === srv) add(x.stream);
+          });
+        });
+      });
+      return chain.then(function () { return cands; });
+    });
+  }).then(function (list) {
+    if (!list || !list.length) return [];
+    var subs = wantSubs ? pickSubtitles(rawSubs) : [];
+    var sorted = list.slice().sort(function (a, b) { return pickScore(b) - pickScore(a) || b.height - a.height; });
+    var best = sorted[0];
+    log('best', best.server, best.quality, 'servers', Object.keys(got).join(','), 'subs', subs.length);
+    var out = [toStream(best, 'Ghostflix - Auto (Best)', subs)];
+    if (showAll) sorted.forEach(function (c) { out.push(toStream(c, null, subs)); });
+    return out;
+  }).catch(function (err) { log('FATAL', String(err && err.message || err)); return []; });
+}
+
+function getStreams(tmdbId, mediaType, season, episode) {
+  var key = [tmdbId, mediaType, season || '', episode || '', JSON.stringify(settings())].join(':');
+  var hit = cache[key];
+  if (hit && Date.now() - hit.t < CACHE_MS) { log('cache hit', key); return Promise.resolve(hit.v); }
+  return fetchStreams(tmdbId, mediaType, season, episode).then(function (v) {
+    if (v && v.length) cache[key] = { t: Date.now(), v: v };
+    return v || [];
+  }, function () { return []; });
+}
+
+function onSettings() {
+  return [
+    { type: 'header', label: 'Servers' },
+    { type: 'toggle', key: 'show_all', label: 'List every server', description: 'After "Auto (Best)", list each server and quality as its own entry.', defaultValue: true },
+    { type: 'toggle', key: 'hevc', label: 'Include Callisto (HEVC MP4)', description: 'Direct MP4 files in H.265. Needs a device with HEVC decoding.', defaultValue: true },
+    { type: 'toggle', key: 'quantum', label: 'Include Quantum (experimental)', description: 'HLS whose segments are MPEG-TS bytes behind a fake PNG header. ffmpeg reads them as PNG images; not verified on ExoPlayer.', defaultValue: false },
+    { type: 'toggle', key: 'luna', label: 'Include Luna (some titles only)', description: 'AES-128 HLS, 720p. On many titles its video chunks are on a CDN that answers 403 to requests that did not start the playlist, so it is off by default.', defaultValue: false },
+    { type: 'toggle', key: 'subtitles', label: 'Attach English subtitles', description: 'Only titles where a server lists external subtitle files (Vega). Other servers carry subtitle tracks inside the stream.', defaultValue: true },
+    { type: 'info', label: 'Links last about 20 minutes (Orion about 24 hours). Dracula starts on its Hindi audio track on titles that have one; change the audio track in the player.' }
+  ];
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, onSettings: onSettings, _internals: { readMaster: readMaster, pickScore: pickScore, describe: describe } };
+else { global.getStreams = getStreams; global.onSettings = onSettings; }

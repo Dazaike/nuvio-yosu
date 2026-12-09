@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -399,6 +399,27 @@
       "hasSettings": true,
       "formats": [
         "m3u8"
+      ],
+      "contentLanguage": [
+        "en"
+      ]
+    },
+    {
+      "id": "ghostflix",
+      "name": "Ghostflix",
+      "description": "Movies and TV via ghostflix.st (Bolt servers: Orion, Stray, Dracula, Vega, Callisto), HLS up to 2160p, multi-audio",
+      "version": "1.0.0",
+      "author": "local",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/ghostflix.js",
+      "enabled": true,
+      "hasSettings": true,
+      "formats": [
+        "m3u8",
+        "mp4"
       ],
       "contentLanguage": [
         "en"
