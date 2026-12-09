@@ -50,7 +50,7 @@ providers that report it in the stream name or title; HLS providers mostly do no
 
 ## Getting a cookie (Nepu, PopcornMovies)
 
-Load `tools/cf-cookie-copier` as an unpacked extension (`chrome://extensions` > Developer mode > Load unpacked). Open the
+Grab the zip from the [releases page](https://github.com/Dazaike/nuvio-yosu/releases/tag/cf-cookie-copier-v1.0.0), unzip it, and load the folder (or `tools/cf-cookie-copier`) as an unpacked extension (`chrome://extensions` > Developer mode > Load unpacked). Open the
 site in that browser, pass the Cloudflare check, click the extension, paste the cookie and User-Agent into the gear.
 Nothing is sent anywhere. It is a clipboard button, not a startup.
 
