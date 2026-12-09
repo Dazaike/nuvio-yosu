@@ -45,6 +45,9 @@ The code is `tail.js`, appended to each `src/<id>.js` by `node build.js`; edit t
 (that is what Nuvio fetches). `src/nepu.js` has no built-in cookie; `src/cno.js` has no cookie fields; `src/vivarium.js`
 uses vivarium.st with no cookie and no settings of its own. When Vivarium suddenly returns nothing after a site deploy,
 its signing constants are stale: run `node tools/refresh-vivarium.js && node build.js`, bump its version, push.
+Vivarium's `/api/es` stream only ends after about 29 s on a title nobody opened before (a plugin cannot read it earlier), so
+it also asks `/api/e?only=Poseidon` and `only=Hemera` (plain JSON, about 1 s, needs a small proof of work solved in plain
+JS) and returns whichever answers first; the refresh script keeps the proof-of-work constants current too.
 
 ## CF Clearance Copier (tools/cf-cookie-copier)
 

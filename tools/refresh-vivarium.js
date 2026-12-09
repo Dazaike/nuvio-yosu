@@ -3,6 +3,7 @@
 //   VIV_SIG_KEY  HMAC key           (hidden in the site's WebAssembly signer hkf9.bin)
 //   VIV_CV       x-cv header value  (build id, the ?v= of hkf9.bin)
 //   VIV_CVKEY    64-hex constant appended to every signed message (lives inside an AES-GCM encrypted app chunk)
+//   VIV_POW_*    proof-of-work constants of /api/e (xor / rotl / mul of the counter scramble, piece order), from the same wasm
 // Run when Vivarium returns no streams after a site deploy (log: "empty reply usually means a stale VIV_CV/VIV_CVKEY"):
 //   node tools/refresh-vivarium.js && node build.js   (then bump vivarium version in manifest.json and push)
 const crypto = require('crypto'), zlib = require('zlib');
@@ -14,6 +15,11 @@ function setConst(src, name, value) {
   const re = new RegExp('(var ' + name + " = ')[^']*(';)");
   if (!re.test(src)) throw new Error('constant ' + name + ' not found in src/vivarium.js');
   return src.replace(re, (_, a, b) => a + value.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + b);
+}
+function setNum(src, name, value) {
+  const re = new RegExp('(var ' + name + ' = )-?\\d+(;)');
+  if (!re.test(src)) throw new Error('constant ' + name + ' not found in src/vivarium.js');
+  return src.replace(re, (_, a, b) => a + value + b);
 }
 
 const SITE = 'https://vivarium.st';
@@ -84,6 +90,26 @@ function sigKeyOf(d) {
   }
   throw new Error('HMAC key not recoverable from the wasm data segment: the layout changed');
 }
+// Proof of work of /api/e (powSolve in src/vivarium.js): the wasm's `pow` export hashes the pieces tag / nonce / counter in the order of
+// a 3-byte table in its data segment (offset 401: 0 = tag, 1 = nonce, 2 = counter) and scrambles the counter as
+// imul(rotl(n ^ XOR, ROT), MUL); XOR, ROT and MUL are consecutive i32.const operands of the xor / rotl / mul instructions.
+function powConstsOf(wasm, d) {
+  const order = [...d.subarray(401, 404)].join('');
+  if (!/^[012]{3}$/.test(order) || new Set(order).size !== 3) throw new Error('PoW piece order not found in the wasm data segment: the layout changed');
+  let at = 0;
+  const sleb = () => { let r = 0, s = 0, x; do { x = wasm[at++]; r |= (x & 0x7f) << s; s += 7; } while (x & 0x80); if (s < 32 && (x & 0x40)) r |= -1 << s; return r | 0; };
+  for (let i = 0; i < wasm.length - 12; i++) {
+    if (wasm[i] !== 0x41) continue;
+    at = i + 1; const xor = sleb();
+    if (wasm[at++] !== 0x73 || wasm[at++] !== 0x41) continue;
+    const rot = sleb();
+    if (wasm[at++] !== 0x77 || wasm[at++] !== 0x41) continue;
+    const mul = sleb();
+    if (wasm[at++] !== 0x6c) continue;
+    return { xor, rot, mul, order };
+  }
+  throw new Error('PoW counter scramble (xor / rotl / mul constants) not found in the wasm: the code changed');
+}
 // AES key that decrypts the app chunks. Current builds: the boot chunk feeds "/api/k" + a salt to the wasm signer and keeps
 // 16 bytes of the result, so that function is lifted out of the (deobfuscated) boot code and replayed. Older builds: HMAC("/api/k").
 async function bootAesKey(bootCode, kText, wasm, keyBuf) {
@@ -127,6 +153,8 @@ function signerConsts(text) {
   const keyBuf = sigKeyOf(wasmData(wasm));
   const sigKey = keyBuf.toString('latin1');
   console.log('HMAC key recovered from', wasmPath, '(' + sigKey.length + ' bytes)');
+  const pow = powConstsOf(wasm, wasmData(wasm));
+  console.log('PoW constants recovered: xor', pow.xor, 'rotl', pow.rot, 'mul', pow.mul, 'order', pow.order);
 
   const kText = await (await get('/api/k')).text();
   const aesKey = await bootAesKey(deobf(bootCode), kText, wasm, keyBuf);
@@ -161,6 +189,10 @@ function signerConsts(text) {
   src = setConst(src, 'VIV_SIG_KEY', sigKey);
   src = setConst(src, 'VIV_CV', hit.cv);
   src = setConst(src, 'VIV_CVKEY', hit.cvKey);
+  src = setNum(src, 'VIV_POW_XOR', pow.xor);
+  src = setNum(src, 'VIV_POW_ROT', pow.rot);
+  src = setNum(src, 'VIV_POW_MUL', pow.mul);
+  src = setConst(src, 'VIV_POW_ORDER', pow.order);
   write(src);
   console.log('src/vivarium.js updated: VIV_CV=' + hit.cv + ' VIV_CVKEY=' + hit.cvKey.slice(0, 8) + '… VIV_SIG_KEY=' + sigKey.slice(0, 8) + '…');
 })().catch(e => { console.error('FAILED:', e.message); process.exit(1); });

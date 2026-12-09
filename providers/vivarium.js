@@ -13,6 +13,11 @@ var VIV_CV = '8ea030838b8a';
 var VIV_CVKEY = '69ad357e1e5d2c301d162bcd59f57011e67d91287fb125488bb288456a93018d';
 // 64 ASCII bytes used as the HMAC-SHA256 key (recovered from the site's hkf9.bin signer: data[0..64] ^ data[64 + (i & 7)]).
 var VIV_SIG_KEY = '6af5200a03de9a234734d3ef385c84490dc4164881e408450b6c35973803bded';
+// Constants of the signer wasm's `pow` export (proof of work for /api/e, see powSolve); re-extracted by the same script.
+var VIV_POW_XOR = 419377953;
+var VIV_POW_ROT = 14;
+var VIV_POW_MUL = 630688029;
+var VIV_POW_ORDER = '210';
 
 var SHOW_ALL = true;         // list every source after the Auto pick
 var WANT_SUBTITLES = true;   // fetch English subtitles (/api/os) and attach them to the stream as data: URIs
@@ -63,36 +68,46 @@ function utf8Bytes(str) {
   return out;
 }
 
-function sha256(bytes) {
-  var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-  var len = bytes.length, bitHi = Math.floor(len / 0x20000000), bitLo = (len << 3) >>> 0;
-  var m = bytes.slice();
+var SHA_IV = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+// One SHA-256 block: `w` holds the 16 message words in w[0..15] (the rest is scratch), `h` is the 8-word state, updated in place.
+function compress(h, w) {
+  var i;
+  for (i = 16; i < 64; i++) {
+    var x = w[i - 15], y = w[i - 2];
+    var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+    var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+    w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+  }
+  var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+  for (i = 0; i < 64; i++) {
+    var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+    var ch = (e & f) ^ (~e & g);
+    var t1 = (hh + S1 + ch + K256[i] + w[i]) | 0;
+    var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+    var maj = (a & b) ^ (a & c) ^ (b & c);
+    var t2 = (S0 + maj) | 0;
+    hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+  }
+  h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+  h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+}
+
+// SHA-256 padding (0x80, zeros, 64-bit bit length) appended in place to a byte array.
+function padMessage(m) {
+  var len = m.length, bitHi = Math.floor(len / 0x20000000), bitLo = (len << 3) >>> 0;
   m.push(0x80);
   while (m.length % 64 !== 56) m.push(0);
   m.push((bitHi >>> 24) & 255, (bitHi >>> 16) & 255, (bitHi >>> 8) & 255, bitHi & 255,
     (bitLo >>> 24) & 255, (bitLo >>> 16) & 255, (bitLo >>> 8) & 255, bitLo & 255);
-  var w = new Array(64);
+  return m;
+}
+
+function sha256(bytes) {
+  var h = SHA_IV.slice(), m = padMessage(bytes.slice()), w = new Array(64);
   for (var o = 0; o < m.length; o += 64) {
-    var i;
-    for (i = 0; i < 16; i++) w[i] = ((m[o + i * 4] << 24) | (m[o + i * 4 + 1] << 16) | (m[o + i * 4 + 2] << 8) | m[o + i * 4 + 3]) | 0;
-    for (i = 16; i < 64; i++) {
-      var x = w[i - 15], y = w[i - 2];
-      var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
-      var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
-    }
-    var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-    for (i = 0; i < 64; i++) {
-      var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      var ch = (e & f) ^ (~e & g);
-      var t1 = (hh + S1 + ch + K256[i] + w[i]) | 0;
-      var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      var maj = (a & b) ^ (a & c) ^ (b & c);
-      var t2 = (S0 + maj) | 0;
-      hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
-    }
-    h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
-    h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+    for (var i = 0; i < 16; i++) w[i] = ((m[o + i * 4] << 24) | (m[o + i * 4 + 1] << 16) | (m[o + i * 4 + 2] << 8) | m[o + i * 4 + 3]) | 0;
+    compress(h, w);
   }
   var out = [];
   for (var j = 0; j < 8; j++) out.push((h[j] >>> 24) & 255, (h[j] >>> 16) & 255, (h[j] >>> 8) & 255, h[j] & 255);
@@ -117,6 +132,39 @@ function hmacSha256Hex(keyBytes, msgBytes) {
 function sign(method, pathAndQuery, ts, nonce) {
   var msg = method.toUpperCase() + '\n' + pathAndQuery + '\n' + ts + (nonce ? '\n' + nonce : '') + '\n' + VIV_CVKEY;
   return hmacSha256Hex(utf8Bytes(VIV_SIG_KEY), utf8Bytes(msg));
+}
+
+// /api/e proof of work (x-pow header): the smallest counter n for which SHA-256(pieces in VIV_POW_ORDER) starts with `bits` zero bits
+// (bits = the x-b header of /api/n, 12 at the time of writing). Pieces: 0 = first 8 bytes of VIV_CVKEY, 1 = the nonce string,
+// 2 = the counter as 4 big-endian bytes of imul(rotl(n ^ VIV_POW_XOR, VIV_POW_ROT), VIV_POW_MUL).
+var POW_MAX_BITS = 14;      // 2^bits hashes on average (about 80 us each in an interpreter): skip the fast path beyond this
+var POW_MAX_TRIES = 1 << 22;
+function powSolve(nonce, bits) {
+  var i, tag = [], m = [], ctrAt = 0, nb = utf8Bytes(nonce);
+  for (i = 0; i < 16; i += 2) tag.push(parseInt(VIV_CVKEY.substr(i, 2), 16));
+  for (i = 0; i < VIV_POW_ORDER.length; i++) {
+    var piece = VIV_POW_ORDER.charAt(i);
+    if (piece === '0') m = m.concat(tag);
+    else if (piece === '1') m = m.concat(nb);
+    else { ctrAt = m.length; m.push(0, 0, 0, 0); }
+  }
+  padMessage(m);
+  var words = [], blocks = m.length / 64, w = new Array(64), h = new Array(8), shift = 32 - bits;
+  for (i = 0; i < m.length; i += 4) words.push(((m[i] << 24) | (m[i + 1] << 16) | (m[i + 2] << 8) | m[i + 3]) | 0);
+  for (var n = 0; n < POW_MAX_TRIES; n++) {
+    var t = n ^ VIV_POW_XOR, v = Math.imul((t << VIV_POW_ROT) | (t >>> (32 - VIV_POW_ROT)), VIV_POW_MUL), k, b;
+    for (k = 0; k < 4; k++) {
+      var p = ctrAt + k, s = 24 - 8 * (p & 3);
+      words[p >> 2] = (words[p >> 2] & ~(255 << s)) | (((v >>> (24 - 8 * k)) & 255) << s);
+    }
+    for (k = 0; k < 8; k++) h[k] = SHA_IV[k];
+    for (b = 0; b < blocks; b++) {
+      for (k = 0; k < 16; k++) w[k] = words[b * 16 + k];
+      compress(h, w);
+    }
+    if ((h[0] >>> shift) === 0) return n;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -162,23 +210,29 @@ function plainGet(path, what) {
   });
 }
 
-// GET with x-ts / x-nonce / x-cv / x-sig headers. `nonce` is '' for endpoints that do not need one.
-function signedGet(path, nonce, what) {
+// GET with x-ts / x-nonce / x-cv / x-sig headers. `nonce` is '' for endpoints that do not need one; `extra` adds more headers.
+function signedGet(path, nonce, what, extra) {
   var ts = String(Math.floor((Date.now() + clockOffsetMs) / 1000));
   var h = baseHeaders();
   h['x-ts'] = ts;
   h['x-cv'] = VIV_CV;
   if (nonce) h['x-nonce'] = nonce;
   h['x-sig'] = sign('GET', path, ts, nonce || '');
+  for (var k in extra) if (extra.hasOwnProperty(k)) h[k] = extra[k];
   return withTimeout(fetch(SITE + path, { headers: h }), REQUEST_TIMEOUT_MS, what || path).then(function (r) {
     log('HTTP', r.status, what || path);
     return r;
   });
 }
 
+var powBits = 12;  // proof-of-work difficulty announced by /api/n in its x-b header
 function getNonces() {
   return plainGet('/api/n', '/api/n').then(function (r) {
     if (r.status === 403) { log('403 from ' + SITE + ': blocked'); return []; }
+    try {
+      var b = r.headers && r.headers.get && r.headers.get('x-b');
+      if (b !== null && b !== undefined && b !== '' && !isNaN(+b)) powBits = +b;
+    } catch (e) { }
     return r.ok ? r.json() : [];
   }).then(function (a) { return a && a.length ? a : []; })
     .catch(function (e) { log('ERROR /api/n', String(e && e.message || e)); return []; });
@@ -204,19 +258,23 @@ function parseSse(text) {
   return events;
 }
 
+function addStreams(out, list, provider) {
+  for (var j = 0; j < (list || []).length; j++) {
+    var s = list[j];
+    if (!s || !s.url) continue;
+    out.push({ url: s.url, quality: String(s.quality || 'Auto'), provider: s.provider || provider || '?', rank: +s.rank || 0,
+      type: s.type || 'hls', hevc: !!s.hevc, hdr: !!s.hdr, opt: !!s.opt, pin: !!s.pin });
+  }
+  return out;
+}
+
 function toCandidates(events) {
   var out = [];
   for (var i = 0; i < events.length; i++) {
     if (events[i].event !== 'source') continue;
     var d;
     try { d = JSON.parse(events[i].data); } catch (e) { continue; }
-    var list = (d && d.streams) || [];
-    for (var j = 0; j < list.length; j++) {
-      var s = list[j];
-      if (!s || !s.url) continue;
-      out.push({ url: s.url, quality: String(s.quality || 'Auto'), provider: s.provider || d.provider || '?', rank: +s.rank || 0,
-        type: s.type || 'hls', hevc: !!s.hevc, hdr: !!s.hdr, opt: !!s.opt, pin: !!s.pin });
-    }
+    addStreams(out, d && d.streams, d && d.provider);
   }
   return out;
 }
@@ -271,16 +329,59 @@ function fetchSubtitles(query, nonces) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-var CACHE_MS = 10 * 60 * 1000;  // reopening the same title inside this window returns instantly
+// fast path. /api/es is a stream that only ends when the slowest provider answers (about 29 s for a title nobody opened before),
+// and a plugin cannot read a response before it is complete. /api/e (plain JSON, proof of work, see powSolve) can be limited to
+// one "lazy" provider with `only=`: for Poseidon and Hemera it answers in about a second even on a cold title, the same stream
+// objects /api/es sends. Both are requested next to /api/es; whichever delivers sources first wins (a warm title: /api/es, with
+// every provider; a cold one: Poseidon + Hemera, while /api/es keeps running and warms the site's cache for the next open).
+// ---------------------------------------------------------------------------------------------------------------------------
+var FAST_PROVIDERS = ['Poseidon', 'Hemera'];
+var FAST_NONCE_AT = 4;      // nonces[0] /api/es, [1] /api/os, [2..3] subtitle downloads, [4..5] here
+
+function fetchFast(query, nonces) {
+  if (powBits > POW_MAX_BITS) { log('proof of work too hard (' + powBits + ' bits): no fast path'); return Promise.resolve([]); }
+  return Promise.all(FAST_PROVIDERS.map(function (p, i) {
+    var nonce = nonces[FAST_NONCE_AT + i];
+    if (!nonce) return Promise.resolve([]);
+    return Promise.resolve().then(function () {
+      var headers = { 'x-way': 'play' };
+      if (powBits > 0) {
+        var x = powSolve(nonce, powBits);
+        if (x < 0) throw new Error('proof of work unsolved');
+        headers['x-pow'] = String(x);
+      }
+      return signedGet('/api/e?' + query + '&only=' + p, nonce, '/api/e only=' + p, headers);
+    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      var list = addStreams([], d && d.streams, p);
+      log('fast', p, list.length);
+      return list;
+    }).catch(function (e) { log('fast ERROR', p, String(e && e.message || e)); return []; });
+  })).then(function (lists) { return [].concat.apply([], lists); });
+}
+
+// Resolves with the first {list, full} whose list has candidates; with an empty list once every one came back empty.
+function firstWithSources(ps) {
+  return new Promise(function (resolve) {
+    var pending = ps.length;
+    var miss = function () { if (--pending === 0) resolve({ list: [], full: false }); };
+    ps.forEach(function (p) {
+      p.then(function (v) { if (v.list.length) resolve(v); else miss(); }, miss);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+var CACHE_MS = 10 * 60 * 1000;      // reopening the same title inside this window returns instantly
+var PARTIAL_CACHE_MS = 20 * 1000;   // a fast-path result lacks most providers: /api/es is warm a few seconds later, so look again soon
 var cache = {};
 
 function getStreams(tmdbId, mediaType, season, episode) {
   var key = [tmdbId, mediaType, season || '', episode || ''].join(':');
   var hit = cache[key];
-  if (hit && Date.now() - hit.t < CACHE_MS) { log('cache hit', key); return Promise.resolve(hit.v); }
-  return fetchStreams(tmdbId, mediaType, season, episode).then(function (v) {
-    if (v && v.length) cache[key] = { t: Date.now(), v: v };
-    return v;
+  if (hit && Date.now() - hit.t < hit.ttl) { log('cache hit', key); return Promise.resolve(hit.v); }
+  return fetchStreams(tmdbId, mediaType, season, episode).then(function (res) {
+    if (res.v.length) cache[key] = { t: Date.now(), v: res.v, ttl: res.full ? CACHE_MS : PARTIAL_CACHE_MS };
+    return res.v;
   });
 }
 
@@ -291,28 +392,37 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   var query = 'id=' + encodeURIComponent(tmdbId) + '&type=' + (isTv ? 'tv' : 'movie') + (isTv ? '&s=' + (season || 1) + '&e=' + (episode || 1) : '');
 
   return getNonces().then(function (nonces) {
-    log('nonces', nonces.length);
-    var subsP = fetchSubtitles(query, nonces);
-    return signedGet('/api/es?' + query, nonces[0] || '', '/api/es').then(function (r) {
+    log('nonces', nonces.length, 'pow bits', powBits);
+    var subsP = fetchSubtitles(query, nonces), esDone = null;
+    var esP = signedGet('/api/es?' + query, nonces[0] || '', '/api/es').then(function (r) {
       if (!r.ok) { log('ES failed', r.status); return ''; }
       return r.text();
     }).then(function (text) {
       var events = parseSse(text), all = toCandidates(events);
       log('events', events.length, 'candidates', all.length);
-      if (!all.length) { log('no sources (empty reply usually means a stale VIV_CV/VIV_CVKEY pair: run tools/refresh-vivarium.js)'); return []; }
+      return { list: all, full: true };
+    }).catch(function (e) { log('ES ERROR', String(e && e.message || e)); return { list: [], full: false }; })
+      .then(function (res) { esDone = res; return res; });
+    var fastP = fetchFast(query, nonces).then(function (list) { return { list: list, full: false }; });
+
+    return firstWithSources([esP, fastP]).then(function (first) {
+      if (!first.list.length) { log('no sources (empty reply usually means a stale VIV_CV/VIV_CVKEY pair: run tools/refresh-vivarium.js)'); return { v: [], full: false }; }
       return subsP.then(function (subs) {
+        // the subtitle downloads take a moment: if /api/es (a warm title) finished meanwhile, its list has every provider
+        var res = !first.full && esDone && esDone.list.length ? esDone : first, all = res.list;
+        log(res.full ? 'sources from /api/es' : 'sources from the fast path', all.length);
         all.sort(function (a, b) { return (orderIdx(a.provider) - orderIdx(b.provider)) || (score(b, subs.length) - score(a, subs.length)); });
         var best = all[0];
         log('best', best.provider, best.quality, 'rank', best.rank, 'subs', subs.length);
         var out = [toStream(best, 'Vivarium - Auto (Best)', subs)];
         if (SHOW_ALL) all.forEach(function (c) { out.push(toStream(c, null, subs)); }); // best is listed again under its own name
-        return out;
+        return { v: out, full: res.full };
       });
     });
-  }).catch(function (e) { log('FATAL', String(e && e.message || e)); return []; });
+  }).catch(function (e) { log('FATAL', String(e && e.message || e)); return { v: [], full: false }; });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, sign: sign, _internals: { parseSse: parseSse, toCandidates: toCandidates, score: score, hmacSha256Hex: hmacSha256Hex, utf8Bytes: utf8Bytes, base64: base64 } };
+if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, sign: sign, _internals: { powSolve: powSolve, parseSse: parseSse, toCandidates: toCandidates, score: score, hmacSha256Hex: hmacSha256Hex, utf8Bytes: utf8Bytes, base64: base64 } };
 else { global.getStreams = getStreams; }
 
 // ---- Yosu user settings (appended to every provider by build.js; edit tail.js, not providers/) ----
