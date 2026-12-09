@@ -425,7 +425,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
             var name = 'SnugTV - ' + p.sv.label + (p.sv.key === 'nimbus' ? ' (last resort)' : '') + (p.st.manualOnly ? ' 4K' : '') + (perServer[p.sv.key] > 1 && !p.st.manualOnly ? ' ' + (p.q || p.st.label || '') : '');
             return {
               name: name,
-              title: (heading ? heading + ' | ' : '') + (p.q || 'Auto') + (lang ? ' | ' + lang : '') + ' | ' + p.sv.desc,
+              title: (heading ? heading + ' | ' : '') + (p.q || 'Auto') + (lang ? ' | ' + lang : ''),
               url: p.st.url,
               quality: p.q || 'Auto',
               type: 'hls',

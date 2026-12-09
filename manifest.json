@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -388,7 +388,7 @@
       "id": "snugtv",
       "name": "SnugTV",
       "description": "Movies, TV and anime via snugtv.one (vidly.pro player), Auto (Best) up to 4K plus individual servers",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "author": "local",
       "supportedTypes": [
         "movie",
