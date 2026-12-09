@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -367,7 +367,7 @@
       "id": "anicine",
       "name": "AniCine",
       "description": "Movies, TV and anime from the embed hosts behind anicine.live (HLS up to 1080p, multi-audio, anime by MAL id)",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "author": "local",
       "supportedTypes": [
         "movie",

@@ -765,15 +765,16 @@ function resolveZxcstream(tmdbId, mediaType, season, episode, opts) {
 }
 
 // ==== 12-vidrift.js ====
-// resolveVidrift: embed.vidrift.in (mirror of embed.vidrift.net, which sits behind a Cloudflare challenge for non-browsers).
-// Chain (2 fetches): GET {embed}/api/boot/{movie/<id> | tv/<id>/<s>/<e>}  with  x-embed-parent: https://7movies.ac  (whitelisted parent; the
+// resolveVidrift: embed.vidrift.in first, embed.vidrift.net as fallback (the .net host sits behind a Cloudflare challenge for non-browsers).
+// Chain (2 fetches): GET {embed}/api/boot/{movie/<id> | tv/<id>/<s>/<e>}  with  x-embed-parent: https://vidrift.net  (the only parent that also gets BigBang; the
 // anicine parent gets bigbangUrl:"" and unsigned evion links)  ->  meta { bigbangUrl, evionUrl, orionStreams[] } ; then each master is
 // fetched (BigBang only) to prove it is alive and read its top resolution. 2 fetches per resolve; Evion/Orion come straight from the boot JSON.
 // Plain ES5, no Node-only APIs. Never rejects.
 
-var VR_EMBED = 'https://embed.vidrift.in';
-var VR_PARENT = 'https://7movies.ac';
-var VR_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+var VR_EMBEDS = ['https://embed.vidrift.in', 'https://embed.vidrift.net'];   // same API; .in answers non-browser stacks, .net sits behind a Cloudflare challenge
+var VR_PARENT = 'https://vidrift.net';   // the only x-embed-parent that is also given BigBang (7movies.ac gets bigbangUrl:"")
+// Android Chrome UA: a Cloudflare custom rule on /api/boot answers 403 "Sorry, you have been blocked" to a Windows Chrome UA that is not a real Chrome
+var VR_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 var VR_TIMEOUT = 8000;
 
 function vrFetch(url, headers) {
@@ -811,17 +812,34 @@ function vrProbeBigbang(url, subs, codec) {
   }).catch(function () { return null; });
 }
 
+// 403 (block page / challenge) or a network error moves on to the next host; 429 (about 20 boots a minute per IP) stops.
+function vrBoot(path) {
+  function attempt(i) {
+    if (i >= VR_EMBEDS.length) return Promise.resolve(null);
+    var host = VR_EMBEDS[i];
+    return vrFetch(host + path, {
+      'User-Agent': VR_UA, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': host + '/embed2/play', 'x-embed-parent': VR_PARENT,
+      'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty'
+    }).then(function (r) {
+      if (r.status === 429) { aniLog('vidrift: rate limited (429), try again in a minute'); return { stop: true }; }
+      if (r.status !== 200) throw new Error(r.status === 403 ? 'blocked by Cloudflare (403)' : 'boot HTTP ' + r.status);
+      return { host: host, meta: JSON.parse(r.text).meta || {} };
+    }).catch(function (e) {
+      aniLog('vidrift: boot failed on', host, String(e && e.message || e));
+      return attempt(i + 1);
+    }).then(function (res) { return res && res.stop ? null : res; });
+  }
+  return attempt(0);
+}
+
 function resolveVidrift(tmdbId, mediaType, season, episode, opts) {
   try {
     var isTv = mediaType === 'tv';
     var path = isTv ? '/api/boot/tv/' + encodeURIComponent(tmdbId) + '/' + (parseInt(season, 10) || 1) + '/' + (parseInt(episode, 10) || 1)
                     : '/api/boot/movie/' + encodeURIComponent(tmdbId);
-    return vrFetch(VR_EMBED + path, {
-      'User-Agent': VR_UA, 'Accept': '*/*', 'Referer': VR_EMBED + '/embed2/play', 'x-embed-parent': VR_PARENT,
-      'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty'
-    }).then(function (r) {
-      if (r.status !== 200) return [];
-      var meta = JSON.parse(r.text).meta || {};
+    return vrBoot(path).then(function (b) {
+      if (!b) { aniLog('vidrift: no usable embed host'); return []; }
+      var meta = b.meta, host = b.host;
       var out = [], i;
       // Orion: master is inlined in meta.warmManifests only for some; resolution comes from rungs. HEVC (hvc1) only; needs Referer = embed origin (UA alone -> 403)
       var os = meta.orionStreams || [];
@@ -829,8 +847,9 @@ function resolveVidrift(tmdbId, mediaType, season, episode, opts) {
         if (!os[i] || !os[i].url) continue;
         var rg = os[i].rungs || [], h = 0;
         for (var k = 0; k < rg.length; k++) h = Math.max(h, rg[k].height || 0);
-        out.push({ server: String(os[i].name || 'Orion'), url: os[i].url.charAt(0) === '/' ? VR_EMBED + os[i].url : os[i].url, kind: 'hls',
-          quality: (vrQuality(h) || 'Auto') + ' HEVC', headers: { 'Referer': VR_EMBED + '/', 'User-Agent': VR_UA }, subtitles: [], expires: null });
+        var ou = os[i].url.charAt(0) === '/' ? host + os[i].url : os[i].url;
+        out.push({ server: String(os[i].name || 'Orion'), url: ou, kind: (os[i].type === 'mp4' || /\.mp4(\?|$)/.test(ou)) ? 'mp4' : 'hls',
+          quality: (vrQuality(h) || 'Auto') + ' HEVC', headers: { 'Referer': host + '/', 'User-Agent': VR_UA }, subtitles: [], expires: null });
       }
       // Evion: signed, header-free, H.264 MPEG-TS HLS (not probed: 0 extra fetches)
       if (meta.evionUrl) out.unshift({ server: 'Evion', url: meta.evionUrl, kind: 'hls', quality: '', headers: {}, subtitles: [], expires: vrExpires(meta.evionUrl) });
