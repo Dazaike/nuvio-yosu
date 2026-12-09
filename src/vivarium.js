@@ -9,8 +9,8 @@ var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 var SITE = 'https://vivarium.st';  // Yosu: vivarium.su now 301-redirects here; the same /api/* answers on both hosts
 // Build constants of the current vivarium.su front end (x-cv header + the 64-hex value appended to every signed message).
 // They change when the site ships a new build; `node tools/refresh-vivarium.js` re-extracts them from the live site.
-var VIV_CV = 'ec12fe0c007d';
-var VIV_CVKEY = 'b3a84e4309799289bdf0f67cfc385e1c3bef9262debbbfe72183f117cc22c354';
+var VIV_CV = '8ea030838b8a';
+var VIV_CVKEY = '69ad357e1e5d2c301d162bcd59f57011e67d91287fb125488bb288456a93018d';
 // 64 ASCII bytes used as the HMAC-SHA256 key (recovered from the site's hkf9.bin signer: data[0..64] ^ data[64 + (i & 7)]).
 var VIV_SIG_KEY = '6af5200a03de9a234734d3ef385c84490dc4164881e408450b6c35973803bded';
 

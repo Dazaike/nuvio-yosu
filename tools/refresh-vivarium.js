@@ -21,14 +21,33 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const H = { 'User-Agent': UA, Referer: SITE + '/' };
 const get = async p => { const r = await fetch(p.startsWith('http') ? p : SITE + p, { headers: H }); if (!r.ok) throw new Error(p + ' -> ' + r.status); return r; };
 
-// --- the site's string-table obfuscation: "$name(i)" calls resolved by a decoder defined at the top of every protected chunk
-function decoderOf(code) {
-  const m = /function (\$[A-Za-z0-9_]+)\(i\)\{if\(i in (\$[A-Za-z0-9_]+)\)return/.exec(code);
-  if (!m) return null;
-  let d = 0, i = code.indexOf('{', m.index);
+// --- the site's string-table obfuscation: "$name(i)" calls resolved by a decoder defined at the top of every protected chunk.
+// Two generations are handled:
+//   old: function $x(i){if(i in $y)return ...}
+//   new: globalThis._seed=N;(function(){var $b64="...",$alpha="...",$bytes=(base64 decode),...;var $dec=function($i){...};...
+//        entries are PRNG-XOR-ed bytes (seeded with a per-chunk constant + the globalThis._seed value) and UTF-8 decoded.
+const G = {}; // stands in for globalThis: the new decoders read a per-build seed that the boot chunk stores there and later chunks reuse
+function braceEnd(code, open) {
+  let d = 0, i = open;
   for (; i < code.length; i++) { if (code[i] === '{') d++; else if (code[i] === '}') { d--; if (d === 0) break; } }
-  const head = code.slice(code.indexOf('(function(){') + '(function(){'.length, i + 1);
-  return { name: m[1], fn: new Function(head + '; return ' + m[1] + ';')() };
+  return i;
+}
+function decoderOf(code) {
+  const start = code.indexOf('(function(){');
+  let m = /function (\$[A-Za-z0-9_]+)\(i\)\{if\(i in (\$[A-Za-z0-9_]+)\)return/.exec(code);
+  if (m) {
+    const i = braceEnd(code, code.indexOf('{', m.index));
+    const head = code.slice(start + '(function(){'.length, i + 1);
+    return { name: m[1], fn: new Function(head + '; return ' + m[1] + ';')() };
+  }
+  m = /var (\$[A-Za-z0-9_]+)=function\((\$[A-Za-z0-9_]+)\)\{var (\$[A-Za-z0-9_]+)=(\$[A-Za-z0-9_]+)\[\2\];if\(\3!==void 0\)\{return \3\}/.exec(code);
+  const tb = /var t=\$[A-Za-z0-9_]+\[\$[A-Za-z0-9_]+\],n=(\$[A-Za-z0-9_]+)\[2\+/.exec(code);
+  if (!m || !tb || start < 0) return null;
+  const i = braceEnd(code, code.indexOf('{', m.index));
+  const prefix = code.slice(0, start);                          // globalThis._seed=N;
+  const head = code.slice(start + '(function(){'.length, i + 2); // ... decoder function + ';'
+  const [fn, bytes] = new Function('globalThis', prefix + ';' + head + '; return [' + m[1] + ',' + tb[1] + '];')(G);
+  return { name: m[1], fn, count: bytes[0] | bytes[1] << 8 }; // the byte table starts with its u16 entry count
 }
 function deobf(code) {
   const dec = decoderOf(code);
@@ -55,6 +74,34 @@ function wasmData(buf) {
   throw new Error('no data section');
 }
 
+const WASM_RE = /hkf9\.bin|\/_next\/static\/media\/[0-9a-f]+\.bin/;
+// HMAC key hidden in the signer wasm's data segment: d[0..64] ^ d[64..128] (older builds: d[0..64] ^ d[64 + (i & 7)])
+function sigKeyOf(d) {
+  for (const at of [i => 64 + i, i => 64 + (i & 7)]) {
+    const k = Buffer.alloc(64);
+    for (let i = 0; i < 64; i++) k[i] = d[i] ^ d[at(i)];
+    if (/^[\x20-\x7e]{64}$/.test(k.toString('latin1'))) return k;
+  }
+  throw new Error('HMAC key not recoverable from the wasm data segment: the layout changed');
+}
+// AES key that decrypts the app chunks. Current builds: the boot chunk feeds "/api/k" + a salt to the wasm signer and keeps
+// 16 bytes of the result, so that function is lifted out of the (deobfuscated) boot code and replayed. Older builds: HMAC("/api/k").
+async function bootAesKey(bootCode, kText, wasm, keyBuf) {
+  const m = /function\((\w+)\)\{return ([\w$]+)\["WebAssembly"\]\["instantiate"\]/.exec(bootCode);
+  if (!m) return hmacHex(keyBuf, kText).slice(0, 32);
+  const fn = new Function(m[2], 'return ' + bootCode.slice(m.index, braceEnd(bootCode, bootCode.indexOf('{', m.index)) + 1))({ WebAssembly, Uint8Array, TextEncoder, Math });
+  return fn([kText, wasm]);
+}
+// x-cv (12 hex) and the 64-hex constant appended to every signed message, from the signer chunk
+function signerConsts(text) {
+  const cv = (/"x-cv"\s*,\s*"([0-9a-f]{12})"/.exec(text) || [])[1];
+  for (const m of text.matchAll(/([A-Za-z_$][\w$]*)="([0-9a-f]{64})"/g)) {
+    if (cv && new RegExp('\\^__/(?:\\.test|\\["test"\\])\\(' + m[1].replace(/\$/g, '\\$') + '\\)').test(text)) return { cv, cvKey: m[2] };
+  }
+  const old = /"([0-9a-f]{64})"\s*,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{12})"/.exec(text);
+  return old ? { cvKey: old[1], cv: old[2] } : null;
+}
+
 (async () => {
   const html = await (await get('/')).text();
   const scripts = [...html.matchAll(/src="(\/_next\/static\/chunks\/[^"]+\.js)"/g)].map(m => m[1]);
@@ -63,31 +110,26 @@ function wasmData(buf) {
     const url = Buffer.from(m[1], 'base64').toString('latin1').split('').map(c => String.fromCharCode(c.charCodeAt(0) ^ +m[2])).join('');
     if (/^\/_next\/static\/chunks\/.+\.js/.test(url)) scripts.push(url);
   }
-  let boot = null, strings = null;
+  let boot = null, strings = null, bootCode = null;
   for (const s of scripts) {
     const code = await (await get(s)).text();
     const dec = decoderOf(code);
     if (!dec) continue;
     const found = [];
-    for (let i = 0; i < 400; i++) { try { found.push(dec.fn(i)); } catch (e) { break; } }
-    if (found.some(x => /hkf9[^\/]*\.bin/.test(x))) { boot = s; strings = found; break; }
+    for (let i = 0; i < (dec.count || 400); i++) { try { found.push(dec.fn(i)); } catch (e) { break; } }
+    if (found.some(x => WASM_RE.test(x))) { boot = s; strings = found; bootCode = code; break; }
   }
-  if (!boot) throw new Error('boot chunk (the one that loads hkf9.bin) not found in ' + scripts.join(','));
-  const wasmPath = strings.find(x => /hkf9[^\/]*\.bin/.test(x));
-  // x-cv is the content hash in the wasm file name (hkf9.<hash>.bin); older builds used ?v=<hash>
-  const cv = (/[?&]v=([0-9a-f]+)/.exec(wasmPath) || /hkf9\.([0-9a-f]+)\.bin/.exec(wasmPath) || [])[1];
-  if (!cv) throw new Error('cannot read the x-cv build id from ' + wasmPath);
-  console.log('boot chunk', boot, '| x-cv', cv);
+  if (!boot) throw new Error('boot chunk (the one that loads the wasm signer) not found in ' + scripts.join(','));
+  const wasmPath = strings.find(x => WASM_RE.test(x));
+  console.log('boot chunk', boot, '| wasm', wasmPath);
 
   const wasm = Buffer.from(await (await get(wasmPath)).arrayBuffer());
-  const d = wasmData(wasm);
-  const keyBuf = Buffer.alloc(64);
-  for (let i = 0; i < 64; i++) keyBuf[i] = d[i] ^ d[64 + (i & 7)];
+  const keyBuf = sigKeyOf(wasmData(wasm));
   const sigKey = keyBuf.toString('latin1');
   console.log('HMAC key recovered from', wasmPath, '(' + sigKey.length + ' bytes)');
 
   const kText = await (await get('/api/k')).text();
-  const aesKey = hmacHex(keyBuf, kText).slice(0, 32);
+  const aesKey = await bootAesKey(deobf(bootCode), kText, wasm, keyBuf);
 
   // stage 2: first chunk named in the boot strings that decrypts with the key
   let stage2 = null, stage2Code = null;
@@ -108,20 +150,13 @@ function wasmData(buf) {
         let code; try { code = aesGcm(await r.text(), aesKey); } catch (e) { return; }
         const text = deobf(code);
         if (!/x-sig/.test(text)) return;
-        // current build: `...,h=/^\/api\/(e|es|os|...)$/,m="<64hex>"` and `set("x-cv","<12hex>")`
-        // older builds: `"<64hex>",x="<12hex>"` next to each other
-        const k1 = /\/\^\\\/api\\\/\(e\|es[^\/]*\/,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{64})"/.exec(text);
-        const old = /"([0-9a-f]{64})"\s*,\s*[A-Za-z_$][\w$]*\s*=\s*"([0-9a-f]{12})"/.exec(text);
-        const xcv = /"x-cv"\s*,\s*"([0-9a-f]{12})"/.exec(text);
-        const cvKey = k1 ? k1[1] : old ? old[1] : null;
-        if (cvKey) hit = { u, cvKey, cv: xcv ? xcv[1] : old ? old[2] : cv };
+        const consts = signerConsts(text);
+        if (consts) hit = { u, cvKey: consts.cvKey, cv: consts.cv };
       } catch (e) { /* ignore */ }
     }));
   }
   if (!hit) throw new Error('signer chunk not found among ' + list.length + ' chunks');
   console.log('signer chunk', hit.u);
-  if (hit.cv !== cv) console.warn('warning: x-cv in signer chunk (' + hit.cv + ') differs from the hkf9 wasm build id (' + cv + '); using the signer chunk value');
-
   let src = readProvider();
   src = setConst(src, 'VIV_SIG_KEY', sigKey);
   src = setConst(src, 'VIV_CV', hit.cv);
