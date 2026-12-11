@@ -27,7 +27,6 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | MoanaTV | moanatv.lfmx.app | none | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
 | PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
-| Vivarium | vivarium.st | none | Poseidon, Hemera, Hermes, Boreas, Zeus, Aura, Orion, Theia, Hyperion, Kratos (exp) |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
 | Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno; extra (off): Seattle, Chicago, Atlanta, Oakland, Vegas; dubs (off): Munich, Paris |
 | SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Dracula, Vega, Callisto HEVC, Luna), VidQueen (Bloodstone, Amethyst, Nightshade (off)) |
@@ -59,8 +58,8 @@ Nothing is sent anywhere. It is a clipboard button, not a startup.
 - Edit `src/<id>.js`, never `providers/`. `node build.js` writes each `providers/<id>.js` as `src/<id>.js` plus `tail.js`
   (the shared settings code). Commit `providers/` too, because that is what Nuvio fetches.
 - Bump the provider's `version` and the repo `version` in `manifest.json`, or Nuvio will cheerfully keep the old file.
-- Vivarium returns nothing after a site deploy? Its signing constants went stale:
-  `node tools/refresh-vivarium.js && node build.js`, then bump its version.
+- Vivarium is parked: vivarium.st replaced its request signing with a bytecode VM, so the provider returns nothing and is
+  not in `manifest.json`. `src/vivarium.js` and `tools/refresh-vivarium.js` are kept for when the new scheme is worked out.
 
 ## Self-host (optional)
 

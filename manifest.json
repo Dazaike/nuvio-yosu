@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.3.5",
+  "version": "1.3.6",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -281,26 +281,6 @@
         "en"
       ],
       "hasSettings": true
-    },
-    {
-      "id": "vivarium",
-      "name": "Vivarium",
-      "description": "vivarium.st streams",
-      "version": "1.2.6",
-      "author": "local",
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "filename": "providers/vivarium.js",
-      "enabled": true,
-      "hasSettings": true,
-      "formats": [
-        "m3u8"
-      ],
-      "contentLanguage": [
-        "en"
-      ]
     },
     {
       "id": "fprime",
