@@ -32,7 +32,6 @@ var SERVERS = [
   { id: 'reno', name: 'Reno', tier: 'core', note: 'HLS' },
   { id: 'seattle', name: 'Seattle', tier: 'extra', note: 'HLS', movieOnly: true },
   { id: 'chicago', name: 'Chicago', tier: 'extra', note: 'HLS' },
-  { id: 'atlanta', name: 'Atlanta', tier: 'extra', note: 'HLS' },
   { id: 'oakland', name: 'Oakland', tier: 'extra', note: 'HLS' },
   { id: 'vegas', name: 'Vegas', tier: 'extra', note: 'HLS (Vidmoly)' },
   { id: 'munich', name: 'Munich', tier: 'dub', note: 'German audio, HLS' },

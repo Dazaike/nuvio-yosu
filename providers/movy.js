@@ -27,7 +27,6 @@ var PROVIDERS = [
   { id: 'oakland', label: 'Oakland', bonus: 150 },
   { id: 'vegas', label: 'Vegas', bonus: 120 },
   { id: 'phoenix', label: 'Phoenix', bonus: 100 },
-  { id: 'atlanta', label: 'Atlanta', bonus: 100 },
   { id: 'chicago', label: 'Chicago', bonus: 0 },
   { id: 'seattle', label: 'Seattle', bonus: -250 }, // segments 404 for some titles
   { id: 'austin', label: 'Austin', bonus: -50, onlyQuality: 'English' },

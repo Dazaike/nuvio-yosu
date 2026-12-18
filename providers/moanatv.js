@@ -16,7 +16,7 @@
 //
 // Output: "Auto (Best)" first, then every server that really answered with a playable playlist or file.
 
-var SITE = 'https://moanatv.lfmx.app';
+var SITE = 'https://moanatv.live';   // moved from moanatv.lfmx.app; the API hosts (stream/relay.lfmx.app) accept either Origin
 var API = 'https://stream.lfmx.app/api/v';
 var RIVE = 'https://scrapper.rivestream.app/api/provider';
 var BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -36,19 +36,19 @@ function log() { if (DEBUG) console.log.apply(console, ['[MoanaTV +' + (Date.now
 
 // Server table taken from the site's bundle. skip = listed but not shippable (reason in README).
 var SERVERS = {
-  'fDpLwL': { name: 'Mikasa', rank: 90 },
+  'fDpLwL': { name: 'Mikasa', gone: true, rank: 90 },
   // Hange and Zeke sit on the relay, whose upstream cuts connections mid-segment now and then (seen in 4 of 18 matrix cases). They are
   // listed, but never picked as "Auto (Best)" while a steadier server has a stream.
   'i7My6U': { name: 'Hange 4K', rank: 95, noAuto: true },
-  '0ROiNP': { name: 'Zeke', rank: 70, noAuto: true },
+  '0ROiNP': { name: 'Zeke', gone: true, rank: 70, noAuto: true },
   'tK4wQe': { name: 'Armin', rank: 80 },
   'wmbOJV': { name: 'Erwin', rank: 60 },
-  'KNQkyN': { name: 'Reiner', rank: 50 },
+  'KNQkyN': { name: 'Reiner', gone: true, rank: 50 },
   'drgYQh': { name: 'Jean', rank: 40 },
   'ufebLW': { name: 'Historia', rank: 40 },
-  'Xhya9t': { name: 'Bertholdt', rank: 40 },
-  '2Ap3RH': { name: 'Connie', rank: 40 },
-  'XbNlZQ': { name: 'Sasha', rank: 40 },
+  'Xhya9t': { name: 'Bertholdt', gone: true, rank: 40 },
+  '2Ap3RH': { name: 'Connie', gone: true, rank: 40 },
+  'XbNlZQ': { name: 'Sasha', gone: true, rank: 40 },
   'L2XXTD': { name: 'Jotaro (Sub)', rank: 85, anime: true },
   'vyE84U': { name: 'Jotaro (Dub)', rank: 84, anime: true },
   // anigato.lol proxies (need the site's Origin). Gyro's segments are served as fake PNG images from a slow image CDN (10+ s for
@@ -73,7 +73,7 @@ function settings() {
 
 function isSiteHost(url) {
   var m = /^https?:\/\/([^\/?#:]+)/i.exec(url || '');
-  return !!m && /(^|\.)(lfmx\.app|anigato\.lol)$/i.test(m[1]);   // hosts that check for the site's Origin / Referer
+  return !!m && /(^|\.)(lfmx\.app|moanatv\.live|anigato\.lol)$/i.test(m[1]);   // hosts that check for the site's Origin / Referer
 }
 function headersFor(url) { return isSiteHost(url) ? { 'Origin': SITE_HEADERS.Origin, 'Referer': SITE_HEADERS.Referer } : {}; }
 
@@ -388,19 +388,6 @@ function resolveRive(provider, label, rank, type, id, season, episode, sink) {
   }).then(null, function (e) { log(label, 'failed:', String(e && e.message || e)); });
 }
 
-// Eren: the site's default server, not in the API list (the site's JS asks cno.to itself). cno.to answers 403 unless the User-Agent looks like a
-// browser or ExoPlayer ("Mozilla/5.0 ... AppleWebKit/537.36" without a Chrome token, which is what the plugin runtime sends by default, gets 403),
-// and also 403s when Origin is the site. So: Chrome User-Agent, no Origin. The same header goes on the stream so the player's own User-Agent
-// does not break the playlist. Variants and segments live on a CDN (v.lumenbox.top, fMP4 behind .png/.webp names, content-type video/iso.segment).
-function resolveEren(type, id, season, episode, sink) {
-  var u = 'https://cno.to/api/s/21/' + (type === 'tv' ? 'tv/' + id + '/' + season + '/' + episode : 'movie/' + id) + '?v=3';
-  var hd = { 'User-Agent': BROWSER_UA };
-  return probeHls(u, hd).then(function (p) {
-    if (!p.ok) { log('Eren', 'no stream:', p.why); return; }
-    sink.push({ name: 'Eren', quality: p.quality, url: u, headers: hd, subtitles: [], rank: 100, format: 'hls' });
-  });
-}
-
 // Highest quality first, then server preference.
 function sortEntries(list) {
   return list.slice().sort(function (a, b) {
@@ -434,6 +421,7 @@ function run(id, type, season, episode) {
     var servers = j && j.servers || {}, jobs = [], code;
     for (code in servers) {
       if (!servers.hasOwnProperty(code)) continue;
+      if (SERVERS[code] && SERVERS[code].gone) continue;   // listed by the API but answers 404/502 (audit Dec 2026)
       var skip = !!(SERVERS[code] && SERVERS[code].skip);
       if (skip && !cfg.showUnavailable) continue;
       jobs.push(resolveServer(code, servers[code], skip, sink));
@@ -444,8 +432,7 @@ function run(id, type, season, episode) {
   var rive = cfg.rivestream
     ? resolveRive('citadel', 'Levi (Citadel)', 60, type, id, season, episode, sink)
     : Promise.resolve();
-  var eren = resolveEren(type, id, season, episode, sink);
-  return withDeadline(Promise.all([site, rive, eren]), DEADLINE_MS, function () {
+  return withDeadline(Promise.all([site, rive]), DEADLINE_MS, function () {
     var n = 0, k;
     for (k = 0; k < sink.length; k++) if (!sink[k].dead) n++;
     return n >= SOFT_MIN;
