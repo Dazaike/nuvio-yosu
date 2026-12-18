@@ -267,7 +267,7 @@ function buildStreams(results, meta, ctx, subtitles) {
   results.forEach(function (x) {
     var d = x.data, srcs = (d.sources || []).filter(function (s) { return s.url; });
     if (d.playlist) {
-      add('Plyx ' + x.server.name, x.server, d.playlist, qLabel(Math.max.apply(null, srcs.map(function (s) { return qNum(s.quality); }).concat([0]))), x.server.note + ', adaptive');
+      add('Plyx ' + x.server.name, x.server, d.playlist, 'Auto', x.server.note + ', adaptive'); // quality of an adaptive master is read from its variants (tail.js)
       if (!variantsDone && srcs.length > 1) {
         variantsDone = true;
         srcs.slice().sort(function (a, b) { return qNum(b.quality) - qNum(a.quality); }).forEach(function (s) {

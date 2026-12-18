@@ -338,6 +338,41 @@ module.exports = { getStreams };
     return o;
   }
 
+  // "Auto" streams are never listed. An adaptive playlist labelled Auto gets the real height of its best variant when its master
+  // playlist can be read (RESOLUTION=WxH); anything still unlabelled afterwards is dropped.
+  function isAuto(s) { return /\bauto\b/i.test(String(s.quality || '')) || /\bauto\b/i.test((s.name || '') + ' ' + (s.title || '')); }
+  function bucket(w, h) {
+    var e = Math.max(h, Math.round(w * 9 / 16));
+    return e >= 1800 ? '2160p' : e >= 1000 ? '1080p' : e >= 700 ? '720p' : e >= 450 ? '480p' : '360p';
+  }
+  function probe(s) {
+    if (!/^https?:/i.test(s.url || '') || typeof fetch !== 'function') return Promise.resolve(null);
+    var req = fetch(s.url, { headers: s.headers || {} }).then(function (r) {
+      return r.status === 200 ? r.text() : '';
+    }).then(function (t) {
+      var re = /RESOLUTION=(\d+)x(\d+)/gi, m, best = null;
+      while ((m = re.exec(t))) { var h = +m[2], w = +m[1]; if (!best || h > best.h) best = { w: w, h: h }; }
+      return best ? bucket(best.w, best.h) : null;
+    }).then(null, function () { return null; });
+    if (typeof setTimeout !== 'function') return req;
+    return Promise.race([req, new Promise(function (res) { setTimeout(function () { res(null); }, 4000); })]);
+  }
+  function relabel(s, q) {
+    var o = {}; for (var k in s) o[k] = s[k];
+    o.quality = q;
+    o.name = String(s.name || '').replace(/\s*\(?\bauto\b\)?(\s*\(best\))?\s*/ig, ' ').replace(/\s+/g, ' ').trim() + ' ' + q;
+    if (s.title) o.title = String(s.title).replace(/auto( \(up to \d+p\))?( hls)?/ig, q);
+    return o;
+  }
+  function resolveAuto(streams) {
+    if (!Array.isArray(streams)) return streams;
+    var keep = streams.filter(function (s) { return s && !/\bauto\s*\(best\)/i.test(s.name || ''); });
+    return Promise.all(keep.map(function (s) {
+      if (!isAuto(s)) return s;
+      return probe(s).then(function (q) { return q ? relabel(s, q) : null; });
+    })).then(function (rows) { return rows.filter(function (s) { return s; }); });
+  }
+
   function apply(streams) {
     if (!Array.isArray(streams)) return streams;
     var st = settings();
@@ -395,7 +430,7 @@ module.exports = { getStreams };
   var host = hasModule ? module.exports : global;
   var inner = host.getStreams;
   var ownSettings = host.onSettings;
-  function getStreams() { return Promise.resolve(inner.apply(null, arguments)).then(apply); }
+  function getStreams() { return Promise.resolve(inner.apply(null, arguments)).then(resolveAuto).then(apply); }
   if (hasModule) module.exports = { getStreams: getStreams, onSettings: onSettings };
   else { global.getStreams = getStreams; global.onSettings = onSettings; }
 })();
