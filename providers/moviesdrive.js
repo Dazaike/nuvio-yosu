@@ -85,10 +85,10 @@ function getMainUrl() {
     try {
       const response = yield fetch(DOMAINS_URL, { headers: { "User-Agent": "Mozilla/5.0" } });
       const data = yield response.json();
-      cachedMainUrl = data.moviesdrive || "https://new3.moviesdrives.my";
+      cachedMainUrl = data.moviesdrive || "https://new6.moviesdrive.cyou";
       return cachedMainUrl;
     } catch (e) {
-      return "https://new3.moviesdrives.my";
+      return "https://new6.moviesdrive.cyou";
     }
   });
 }
