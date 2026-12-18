@@ -67,7 +67,7 @@ var import_cheerio_without_node_native2 = __toESM(require("cheerio-without-node-
 
 // src/uhdmovies/constants.js
 var DOMAINS_URL = "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json";
-var FALLBACK_DOMAIN = "https://uhdmovies.pink";
+var FALLBACK_DOMAIN = "https://uhdmovies.forum";
 var TMDB_API_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
 var TMDB_BASE_URL = "https://api.themoviedb.org/3";
 var HEADERS = {
@@ -78,6 +78,36 @@ var HEADERS = {
   "Connection": "keep-alive",
   "Upgrade-Insecure-Requests": "1"
 };
+
+// The site and its download gate (en.thenaukriadda.in) both sit behind a Cloudflare challenge. Each needs the cf_clearance cookie of
+// the browser that passed it, and both only work together with that browser's User-Agent and from the same network.
+function log(...args) {
+  try {
+    console.log("[UHDMovies]", ...args);
+  } catch (e) {
+  }
+}
+function cleanCookie(v) {
+  return typeof v === "string" ? v.replace(/^\s*(cf_clearance=)?/i, "").replace(/[\s;]+$/, "") : "";
+}
+function getConfig() {
+  const s = typeof SCRAPER_SETTINGS !== "undefined" && SCRAPER_SETTINGS || {};
+  return {
+    cf: cleanCookie(s.cf_clearance),
+    gate: cleanCookie(s.gate_cf_clearance),
+    ua: typeof s.user_agent === "string" && s.user_agent.trim() ? s.user_agent.trim() : HEADERS["User-Agent"]
+  };
+}
+function siteHeaders(cookie, extra) {
+  const h = __spreadProps(__spreadValues({}, HEADERS), { "User-Agent": getConfig().ua });
+  if (cookie)
+    h["Cookie"] = cookie;
+  return extra ? __spreadValues(__spreadValues({}, h), extra) : h;
+}
+function mainHeaders() {
+  const cf = getConfig().cf;
+  return siteHeaders(cf ? `cf_clearance=${cf}` : "");
+}
 
 // src/uhdmovies/utils.js
 var import_cheerio_without_node_native = __toESM(require("cheerio-without-node-native"));
@@ -114,6 +144,95 @@ function fixUrl(url, domain) {
   if (url.startsWith("/"))
     return domain + url;
   return `${domain}/${url}`;
+}
+function setCookiesOf(res) {
+  let list = [];
+  const h = res.headers;
+  if (h && typeof h.getSetCookie === "function")
+    list = h.getSetCookie();
+  else if (h && typeof h.get === "function") {
+    const v = h.get("set-cookie");
+    if (v)
+      list = v.split(/,(?=\s*[^;,\s]+=)/);
+  }
+  return list.map((c) => c.split(";")[0].trim()).filter(Boolean);
+}
+function formOf($, preferredId) {
+  let form = $(`form#${preferredId}`);
+  if (!form.length)
+    form = $("form").first();
+  const data = new URLSearchParams();
+  form.find("input").each((_, el) => {
+    const name = $(el).attr("name");
+    if (name)
+      data.append(name, $(el).attr("value") || "");
+  });
+  return { action: form.attr("action") || "", data: data.toString() };
+}
+function bypassGate(url) {
+  return __async(this, null, function* () {
+    const cfg = getConfig();
+    const jar = {};
+    if (cfg.gate)
+      jar["cf_clearance"] = cfg.gate;
+    const cookieHeader = () => Object.keys(jar).map((k) => `${k}=${jar[k]}`).join("; ");
+    const remember = (res) => setCookiesOf(res).forEach((c) => {
+      const i = c.indexOf("=");
+      if (i > 0)
+        jar[c.slice(0, i)] = c.slice(i + 1);
+    });
+    const get = (u, referer) => __async(this, null, function* () {
+      const res = yield fetch(u, { headers: siteHeaders(cookieHeader(), referer ? { "Referer": referer } : void 0) });
+      remember(res);
+      return { status: res.status, html: yield res.text() };
+    });
+    const post = (u, body, referer) => __async(this, null, function* () {
+      const res = yield fetch(u, { method: "POST", headers: siteHeaders(cookieHeader(), { "Content-Type": "application/x-www-form-urlencoded", "Referer": referer }), body });
+      remember(res);
+      return { status: res.status, html: yield res.text() };
+    });
+    const redirectOf = (html) => {
+      const m = html.match(/location\.replace\(["']([^"']+)["']\)/);
+      return m ? m[1].replace(/\\/g, "") : null;
+    };
+    try {
+      const r1 = yield get(url, void 0);
+      if (r1.status === 403) {
+        log("403 from the download gate: Cloudflare challenge (gate_cf_clearance missing, expired, other IP or other User-Agent)");
+        return null;
+      }
+      const $1 = import_cheerio_without_node_native.default.load(r1.html);
+      const f1 = formOf($1, "lp-land");
+      if (!f1.data) {
+        const direct = redirectOf(r1.html);
+        if (!direct)
+          log("gate step 1: no form and no redirect, HTTP", r1.status);
+        return direct;
+      }
+      const action1 = fixUrl(f1.action || url, getBaseUrl(url));
+      const r2 = yield post(action1, f1.data, url);
+      const $2 = import_cheerio_without_node_native.default.load(r2.html);
+      const f2 = formOf($2, "lp-s1-form");
+      const action2 = fixUrl(f2.action || action1, getBaseUrl(action1));
+      const r3 = yield post(action2, f2.data, action1);
+      const sc = r3.html.match(/sc\(["']([^"']+)["'],\s*(encodeURIComponent\()?["']([^"']+)["']/);
+      if (!sc) {
+        const direct = redirectOf(r3.html);
+        if (!direct)
+          log("gate step 3: no token and no redirect, HTTP", r3.status);
+        return direct;
+      }
+      jar[sc[1]] = sc[2] ? encodeURIComponent(sc[3].replace(/\\(.)/g, "$1")) : sc[3];
+      const r4 = yield get(`${getBaseUrl(action2)}/?lp_go=${sc[1]}`, action2);
+      const finalUrl = redirectOf(r4.html);
+      if (!finalUrl)
+        log("gate step 4: no redirect, HTTP", r4.status);
+      return finalUrl;
+    } catch (e) {
+      log("gate error:", e.message);
+      return null;
+    }
+  });
 }
 function bypassHrefli(url) {
   return __async(this, null, function* () {
@@ -230,6 +349,36 @@ function extractVideoSeed(finallink) {
     }
   });
 }
+function resolveInstant(href, pageUrl) {
+  return __async(this, null, function* () {
+    try {
+      const headers = __spreadProps(__spreadValues({}, HEADERS), { "Referer": pageUrl });
+      const res = yield fetch(href, { headers, redirect: "follow" });
+      if (res.status !== 200) {
+        log("Instant Download: HTTP", res.status);
+        return null;
+      }
+      const html = yield res.text();
+      const jump = html.match(/window\.location\.href\s*=\s*["']([^"']+)["']/);
+      if (!jump)
+        return res.url && res.url.includes("url=") ? decodeURIComponent(res.url.split("url=")[1]) : null;
+      const uploadUrl = fixUrl(jump[1], getBaseUrl(res.url || href));
+      const res2 = yield fetch(uploadUrl, { headers: __spreadProps(__spreadValues({}, HEADERS), { "Referer": res.url || href }), redirect: "follow" });
+      if (res2.url && res2.url !== uploadUrl)
+        return res2.url;
+      const html2 = yield res2.text();
+      const btn = import_cheerio_without_node_native.default.load(html2)("#downloadBtn, a.btn-danger, a.btn-success").first().attr("href");
+      if (btn && btn.startsWith("http"))
+        return btn;
+      const msg = html2.match(/File Not Found[^<]*/);
+      log("Instant Download: no link on the upload page", res2.status, msg ? msg[0] : "");
+      return null;
+    } catch (e) {
+      log("Instant Download error:", e.message);
+      return null;
+    }
+  });
+}
 function extractDriveseedPage(url) {
   return __async(this, null, function* () {
     const streams = [];
@@ -246,27 +395,22 @@ function extractDriveseedPage(url) {
       const res = yield fetch(pageUrl, { headers: HEADERS });
       const html = yield res.text();
       const $ = import_cheerio_without_node_native.default.load(html);
-      const baseDomain = getBaseUrl(pageUrl);
-      const qualityText = $("li.list-group-item").first().text() || "";
-      const size = $("li:nth-child(3)").text().replace("Size : ", "").trim();
+      const items = $("li.list-group-item").map((_, el) => $(el).text().replace(/\s+/g, " ").trim()).get();
+      const qualityText = items.find((t) => /^Name\s*:/i.test(t)) || items[0] || "";
+      const size = (items.find((t) => /^Size\s*:/i.test(t)) || "").replace(/^Size\s*:\s*/i, "").trim();
       const quality = getIndexQuality(qualityText);
-      const elements = $("div.text-center > a").get();
-      for (const el of elements) {
+      const buttons = $("a.btn").get();
+      for (const el of buttons) {
         const text = $(el).text().toLowerCase();
         const href = $(el).attr("href");
         if (!href)
           continue;
         if (text.includes("instant download")) {
-          const instantRes = yield fetch(href, { headers: HEADERS, redirect: "follow" });
-          if (instantRes.url && instantRes.url.includes("url=")) {
-            streams.push({ name: "Driveseed Instant", url: instantRes.url.split("url=")[1], quality, size });
-          }
-        } else if (text.includes("resume cloud")) {
-          const cloudRes = yield fetch(baseDomain + href, { headers: HEADERS });
-          const cloudHtml = yield cloudRes.text();
-          const link = import_cheerio_without_node_native.default.load(cloudHtml)("a.btn-success").first().attr("href");
-          if (link)
-            streams.push({ name: "Driveseed Cloud", url: link, quality, size });
+          const direct = yield resolveInstant(href, pageUrl);
+          if (direct)
+            streams.push({ name: "Driveseed Instant", url: direct, quality, size });
+          else
+            log("Instant Download gave no link for", quality, size);
         } else if (text.includes("cloud download")) {
           streams.push({ name: "Driveseed Cloud", url: href, quality, size });
         }
@@ -288,23 +432,33 @@ function getStreams(tmdbId, mediaType, seasonNum = 1, episodeNum = 1) {
     const query = details.title;
     const searchUrl = `${mainUrl}/?s=${encodeURIComponent(query)}`;
     try {
-      const searchRes = yield fetch(searchUrl, { headers: __spreadProps(__spreadValues({}, HEADERS), { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }) });
+      const searchRes = yield fetch(searchUrl, { headers: mainHeaders() });
+      if (searchRes.status === 403) {
+        log("403 from the site: Cloudflare challenge (cf_clearance missing, expired, other IP or other User-Agent)");
+        return [];
+      }
       const searchHtml = yield searchRes.text();
       const $search = import_cheerio_without_node_native2.default.load(searchHtml);
       let targetUrl = "";
+      const wantTitle = details.title.toLowerCase();
       $search("article.gridlove-post, article.latestPost").each((i, el) => {
         const title = $search(el).find("h1.sanket, h2.title a").text() || $search(el).find("a").attr("title") || "";
         const href = $search(el).find("div.entry-image > a, h2.title a, a").first().attr("href");
-        if (href && (title.toLowerCase().includes(details.title.toLowerCase()) || details.imdbId && title.includes(details.imdbId))) {
-          targetUrl = href;
-          return false;
+        if (href && (title.toLowerCase().includes(wantTitle) || details.imdbId && title.includes(details.imdbId))) {
+          if (!targetUrl)
+            targetUrl = href;
+          if (!details.year || title.includes(`(${details.year})`) || mediaType !== "movie") {
+            targetUrl = href;
+            return false;
+          }
         }
       });
       if (!targetUrl) {
-        console.log("[UHDMovies] No search result found");
+        log("No search result found");
         return [];
       }
-      const pageRes = yield fetch(targetUrl, { headers: __spreadProps(__spreadValues({}, HEADERS), { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }) });
+      log("Page:", targetUrl);
+      const pageRes = yield fetch(targetUrl, { headers: mainHeaders() });
       const pageHtml = yield pageRes.text();
       const $ = import_cheerio_without_node_native2.default.load(pageHtml);
       const allStreams = [];
@@ -351,43 +505,49 @@ function getStreams(tmdbId, mediaType, seasonNum = 1, episodeNum = 1) {
           allStreams.push({ url, quality: "Unknown" });
         });
       }
-      const finalResults = [];
-      for (const item of allStreams) {
+      const resolveItem = (item) => __async(this, null, function* () {
+        const out = [];
         let finalLink = item.url;
-        if (finalLink.includes("unblockedgames")) {
+        if (finalLink.includes("thenaukriadda") || /[?&]sid=/.test(finalLink)) {
+          finalLink = yield bypassGate(finalLink);
+        } else if (finalLink.includes("unblockedgames")) {
           finalLink = yield bypassHrefli(finalLink);
         }
-        if (finalLink) {
-          if (finalLink.includes("driveseed") || finalLink.includes("driveleech")) {
-            const streams = yield extractDriveseedPage(finalLink);
-            finalResults.push(...streams.map((s) => __spreadProps(__spreadValues({}, s), {
-              name: "UHDMovies [Driveseed]",
-              title: `UHDMovies - ${s.quality} ${s.size ? `[${s.size}]` : ""}`,
-              quality: s.quality || item.quality,
-              provider: "uhdmovies"
-            })));
-          } else if (finalLink.includes("video-seed")) {
-            const streamUrl = yield extractVideoSeed(finalLink);
-            if (streamUrl) {
-              finalResults.push({
-                name: "UHDMovies [VideoSeed]",
-                title: `UHDMovies - ${item.quality}`,
-                url: streamUrl,
-                quality: item.quality,
-                provider: "uhdmovies"
-              });
-            }
-          } else {
-            finalResults.push({
-              name: "UHDMovies",
+        log("Resolved:", item.quality, finalLink || "(gate failed)");
+        if (!finalLink)
+          return out;
+        if (finalLink.includes("driveseed") || finalLink.includes("driveleech")) {
+          const streams = yield extractDriveseedPage(finalLink);
+          out.push(...streams.map((s) => __spreadProps(__spreadValues({}, s), {
+            name: "UHDMovies [Driveseed]",
+            title: `UHDMovies - ${s.quality} ${s.size ? `[${s.size}]` : ""}`,
+            quality: s.quality || item.quality,
+            provider: "uhdmovies"
+          })));
+        } else if (finalLink.includes("video-seed")) {
+          const streamUrl = yield extractVideoSeed(finalLink);
+          if (streamUrl) {
+            out.push({
+              name: "UHDMovies [VideoSeed]",
               title: `UHDMovies - ${item.quality}`,
-              url: finalLink,
+              url: streamUrl,
               quality: item.quality,
               provider: "uhdmovies"
             });
           }
+        } else {
+          out.push({
+            name: "UHDMovies",
+            title: `UHDMovies - ${item.quality}`,
+            url: finalLink,
+            quality: item.quality,
+            provider: "uhdmovies"
+          });
         }
-      }
+        return out;
+      });
+      const finalResults = (yield Promise.all(allStreams.map(resolveItem))).flat();
+      log("Streams:", finalResults.length);
       return finalResults;
     } catch (e) {
       console.error("[UHDMovies] Error:", e.message);
@@ -395,4 +555,13 @@ function getStreams(tmdbId, mediaType, seasonNum = 1, episodeNum = 1) {
     }
   });
 }
-module.exports = { getStreams };
+function onSettings() {
+  return [
+    { type: "header", label: "UHDMovies" },
+    { type: "info", label: "The site and its download gate (en.thenaukriadda.in) both sit behind a Cloudflare check. Use the CF Clearance Copier tool from GitHub: github.com/Dazaike/nuvio-yosu (folder tools/cf-cookie-copier). In a browser on the same network as this device, open the site (the copier shows the cookie), then open any Download button on a movie page and pass the check there too. Paste both cookies and the User-Agent below. They only work from the connection and User-Agent that earned them." },
+    { type: "text", key: "cf_clearance", label: "Site cf_clearance cookie", placeholder: "cf_clearance of uhdmovies.forum", description: "Copied while on the UHDMovies site." },
+    { type: "text", key: "gate_cf_clearance", label: "Download gate cf_clearance cookie", placeholder: "cf_clearance of en.thenaukriadda.in", description: "Copied while on the page behind a Download button (en.thenaukriadda.in)." },
+    { type: "text", key: "user_agent", label: "User-Agent", placeholder: "Mozilla/5.0 ...", description: "The User-Agent the copier shows, unchanged." }
+  ];
+}
+module.exports = { getStreams, onSettings };

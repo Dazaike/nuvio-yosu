@@ -12,6 +12,7 @@ var API = 'https://api.wecollege.net';
 var META = 'https://db.wecollege.net/3';
 var HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
+  'Accept-Language': 'en-US,en;q=0.9', // mandatory: api.wecollege.net answers 403 without it (OkHttp sends none, Node fetch does)
   'Referer': SITE,
   'Origin': 'https://www.movy.sx'
 };

@@ -16,7 +16,8 @@ var TAG = '[Plyx]';
 var META_BASE = 'https://db.wecollege.net/3';
 var API_BASE = 'https://api.wecollege.net';
 var VIDY_REFERER = 'https://www.vidy.st/';
-var API_HEADERS = { 'Origin': 'https://www.vidy.st', 'Referer': VIDY_REFERER, 'Accept': 'application/json, text/plain, */*' };
+// Accept-Language is mandatory: api.wecollege.net answers 403 {"error":"forbidden"} without it (Node fetch/browsers add one on their own, Nuvio's OkHttp does not).
+var API_HEADERS = { 'Origin': 'https://www.vidy.st', 'Referer': VIDY_REFERER, 'Accept': 'application/json, text/plain, */*', 'Accept-Language': 'en-US,en;q=0.9' };
 var STREAM_HEADERS = { 'Referer': VIDY_REFERER };
 var CACHE_MS = 5 * 60 * 1000;
 var SEED_MS = 25 * 1000; // the API says 30 s

@@ -31,6 +31,18 @@
     return m[2].toUpperCase() === 'MB' ? n / 1024 : n;
   }
 
+  // Bare heights ("1080", 2160, "4K") become "1080p" / "2160p" so Nuvio's resolution filters and parseRes recognise them.
+  function fixQuality(s) {
+    var q = s.quality;
+    if (q === undefined || q === null || q === '') return s;
+    var f = String(q).trim(), m = /^(\d{3,4})$/.exec(f);
+    f = m ? m[1] + 'p' : /^(4k|uhd)$/i.test(f) ? '2160p' : f;
+    if (f === q) return s;
+    var o = {}; for (var k in s) o[k] = s[k];
+    o.quality = f;
+    return o;
+  }
+
   function apply(streams) {
     if (!Array.isArray(streams)) return streams;
     var st = settings();
@@ -44,6 +56,7 @@
     var rows = [];
     streams.forEach(function (s, n) {
       if (!s) return;
+      s = fixQuality(s);
       var t = textOf(s), res = parseRes(t), gb = parseGB(t), low = t.toLowerCase();
       if (res !== 'unknown' && !allowed[res]) return;
       if (gb !== null && ((minGB !== null && gb < minGB) || (maxGB !== null && gb > maxGB))) return;

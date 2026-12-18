@@ -16,8 +16,8 @@ var EMBEDDER = 'https://snugtv.one/';
 var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 var STREAM_HEADERS = { 'User-Agent': USER_AGENT, 'Referer': SITE + '/' };
 var SEAL_KEY = 'vY7#qL2!mZ9@wK4$';
-var REQUEST_TIMEOUT_MS = 12000;
-var PAGE_TIMEOUT_MS = 16000;
+var REQUEST_TIMEOUT_MS = 20000;
+var PAGE_TIMEOUT_MS = 30000;
 var CACHE_MS = 5 * 60 * 1000;
 var MAX_SUBS = 2;
 var CONCURRENCY = 3;           // the API answers 429 to a burst of requests; Nuvio's own fetch is blocking, so this only matters elsewhere
@@ -87,11 +87,11 @@ function withTimeout(p, ms, what, ctl) {
     p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
   });
 }
-function get(url, headers) {
+function get(url, headers, ms) {
   var ctl = typeof AbortController === 'function' ? new AbortController() : null;
   var opts = { headers: headers };
   if (ctl) opts.signal = ctl.signal;
-  return withTimeout(fetch(url, opts), REQUEST_TIMEOUT_MS, url, ctl);
+  return withTimeout(fetch(url, opts), ms || REQUEST_TIMEOUT_MS, url, ctl);
 }
 function pageHeaders() {
   return { 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': EMBEDDER };
@@ -217,12 +217,16 @@ function seasonExists(tmdb, season) {
 
 function loadPage(kind, tmdb, season, episode) {
   var path = kind === 'tv' ? '/tv/' + encodeURIComponent(tmdb) + '/' + season + '/' + episode : '/movie/' + encodeURIComponent(tmdb);
-  // the page streams its HTML while it tries servers, so the body read is bounded too (Nuvio kills the whole call at 45 s)
-  return withTimeout(get(SITE + path, pageHeaders()).then(function (r) {
-    log('HTTP', r.status, path);
-    if (!r.ok) throw new Error('page HTTP ' + r.status);
-    return r.text();
-  }), PAGE_TIMEOUT_MS, 'page body').then(function (html) {
+  // vidly answers every dynamic request only after ~10-17 s, and now and then with a 502 after that: one retry if there is time left (Nuvio kills the whole call at 45 s)
+  function fetchPage() {
+    return get(SITE + path, pageHeaders(), PAGE_TIMEOUT_MS).then(function (r) {
+      log('HTTP', r.status, path);
+      if (r.status >= 502 && r.status <= 504 && Date.now() - T0 < 20000) return fetchPage();
+      if (!r.ok) throw new Error('page HTTP ' + r.status);
+      return r.text();
+    });
+  }
+  return withTimeout(fetchPage(), PAGE_TIMEOUT_MS + 10000, 'page body').then(function (html) {
     var meta = metaOf(html);
     var token = escapedProp(html, 'token');
     var sealed = readSealed(html);
@@ -313,7 +317,7 @@ function resolveQuality(key, s) {
 
 var cache = {};
 
-function getStreams(tmdbId, mediaType, season, episode) {
+function fetchStreams(tmdbId, mediaType, season, episode) {
   try {
     var isTv = mediaType === 'tv' || mediaType === 'series';
     var kind = isTv ? 'tv' : 'movie';
@@ -453,6 +457,25 @@ function getStreams(tmdbId, mediaType, season, episode) {
     log('FATAL (sync)', String(err && err.message || err));
     return Promise.resolve([]);
   }
+}
+
+// Nuvio gives up on a plugin after ~19-25 s, but vidly.pro often needs longer. So the answer to the caller is cut at DEADLINE_MS, while the real work keeps
+// running and fills `cache` (and a repeated call for the same title joins it instead of starting over): the second ask is then instant.
+var DEADLINE_MS = 17000;
+var pending = {};
+function getStreams(tmdbId, mediaType, season, episode) {
+  var id = [tmdbId, mediaType, season, episode, JSON.stringify(settings())].join('|');
+  var work = pending[id];
+  if (!work) {
+    work = pending[id] = fetchStreams(tmdbId, mediaType, season, episode);
+    var clear = function () { if (pending[id] === work) delete pending[id]; };
+    work.then(clear, clear);
+  }
+  if (typeof setTimeout !== 'function') return work;
+  return new Promise(function (resolve) {
+    var t = setTimeout(function () { log('deadline ' + DEADLINE_MS + ' ms: answering now, still working in the background'); resolve([]); }, DEADLINE_MS);
+    work.then(function (v) { clearTimeout(t); resolve(v); });
+  });
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, onSettings: onSettings, _internals: { unseal: unseal, readSealed: readSealed, metaOf: metaOf, escapedProp: escapedProp, topHeight: topHeight, englishSubs: englishSubs } };

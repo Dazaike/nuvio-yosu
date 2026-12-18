@@ -22,6 +22,12 @@ var RIVE = 'https://scrapper.rivestream.app/api/provider';
 var BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 var SITE_HEADERS = { 'Origin': SITE, 'Referer': SITE + '/' };
 var CACHE_MS = 5 * 60 * 1000;
+var PARTIAL_CACHE_MS = 60 * 1000;   // a result cut short by the deadline is cached briefly, the next try may find more
+var REQ_MS = 7000;                  // one API / playlist request, headers and body
+var SEG_MS = 6000;                  // one segment probe
+var DEADLINE_MS = 15000;            // whole lookup; Nuvio's HTTP client gives up after ~20-25 s
+var SOFT_MS = 7000;                 // from here on the lookup returns early once SOFT_MIN verified streams are in
+var SOFT_MIN = 4;
 var MAX_CANDIDATES = 2;          // direct url + one alternate; the third and fourth alternates of a source are a slow second upstream
 var DEBUG = true;
 var T0 = Date.now();
@@ -71,9 +77,47 @@ function isSiteHost(url) {
 }
 function headersFor(url) { return isSiteHost(url) ? { 'Origin': SITE_HEADERS.Origin, 'Referer': SITE_HEADERS.Referer } : {}; }
 
+// Every network step is bounded: a hung host (the image CDN and the relay can hold a socket open for minutes) must cost seconds, not the
+// whole request. The timer covers headers AND body, and aborts the fetch where the runtime supports AbortController.
+function timed(ms, what, start) {
+  var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  var p = start(ctl ? ctl.signal : undefined);
+  if (typeof setTimeout !== 'function') return p;
+  return new Promise(function (resolve, reject) {
+    var t = setTimeout(function () {
+      if (ctl) { try { ctl.abort(); } catch (e) { } }
+      reject(new Error('timeout ' + what));
+    }, ms);
+    p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+  });
+}
+function fetchOpts(headers, signal) {
+  var o = { headers: headers || {} };
+  if (signal) o.signal = signal;
+  return o;
+}
+// Resolves true when p settled, false when it was cut short: at ms, or at SOFT_MS if enough() says there is already plenty.
+// (p keeps running in the background, its late results are ignored).
+function withDeadline(p, ms, enough) {
+  if (typeof setTimeout !== 'function') return p.then(function () { return true; }, function () { return true; });
+  return new Promise(function (resolve) {
+    var t1, t2;
+    function done(v) { clearTimeout(t1); clearTimeout(t2); resolve(v); }
+    function soft() {
+      if (enough()) { log('enough verified streams, not waiting for the stragglers'); done(false); }
+      else t2 = setTimeout(soft, 500);
+    }
+    t1 = setTimeout(function () { log('deadline hit, returning what is verified so far'); done(false); }, ms);
+    t2 = setTimeout(soft, SOFT_MS);
+    p.then(function () { done(true); }, function () { done(true); });
+  });
+}
+
 function fetchText(url, headers) {
-  return fetch(url, { headers: headers || {} }).then(function (r) {
-    return r.text().then(function (t) { return { ok: r.ok, status: r.status, text: t || '', url: r.url || url }; });
+  return timed(REQ_MS, hostOf(url), function (signal) {
+    return fetch(url, fetchOpts(headers, signal)).then(function (r) {
+      return r.text().then(function (t) { return { ok: r.ok, status: r.status, text: t || '', url: r.url || url }; });
+    });
   });
 }
 function fetchJson(url, headers) {
@@ -116,7 +160,7 @@ function firstUri(text) {
 // that parses is not enough. No Range header on purpose: a 4 KiB partial answer was once served back (as 206 / 4096 bytes) to a later plain
 // request for the same anigato segment, which would break playback. The runtime caps response bodies at 1 MiB anyway.
 function probeSegment(url, headers) {
-  return fetch(url, { headers: headers }).then(function (r) {
+  return timed(SEG_MS, 'segment ' + hostOf(url), function (signal) { return fetch(url, fetchOpts(headers, signal)).then(function (r) {
     // 206 to a request without Range means the edge cache answers with a stored partial (4096 of ~114000 bytes was seen): unplayable.
     if (r.status !== 200) return { ok: false, why: 'segment status ' + r.status };
     var cl = parseInt(r.headers && r.headers.get ? r.headers.get('content-length') : '', 10);
@@ -129,7 +173,7 @@ function probeSegment(url, headers) {
       if (b[0] === 0x89 && b[1] === 0x50) return { ok: false, why: 'png-wrapped segment' };      // fake PNG header, slow image CDN
       return { ok: true };
     });
-  });
+  }); });
 }
 
 // Headers for a follow-up request: whatever the master needed, plus the site's Origin/Referer on its own hosts.
@@ -190,18 +234,34 @@ function probeHls(url, headers) {
 function probeMp4(url, headers) {
   var h = { 'Range': 'bytes=0-1' };
   for (var k in headers) h[k] = headers[k];
-  return fetch(url, { headers: h }).then(function (r) { return { ok: r.status === 200 || r.status === 206, why: 'status ' + r.status }; })
+  return timed(REQ_MS, 'mp4 ' + hostOf(url), function (signal) { return fetch(url, fetchOpts(h, signal)); })
+    .then(function (r) { return { ok: r.status === 200 || r.status === 206, why: 'status ' + r.status }; })
     .then(null, function (e) { return { ok: false, why: String(e && e.message || e) }; });
 }
 
 // Try candidate URLs in order (direct host first, proxied mirrors after) and keep the first that really serves a playlist.
-function firstGoodHls(urls, i, first) {
-  if (i >= urls.length) return Promise.resolve(first ? { dead: true, url: first.url, headers: first.headers, quality: first.quality } : null);
-  var u = urls[i], hd = headersFor(u);
-  return probeHls(u, hd).then(function (p) {
-    if (p.ok) return { url: u, headers: hd, quality: p.quality };
-    log('dead candidate', hostOf(u), p.why);
-    return firstGoodHls(urls, i + 1, first || { url: u, headers: hd, quality: p.quality });
+// All candidates are probed at once (a hung one must not hold up the rest). The earliest candidate in preference order that really
+// serves a playlist wins as soon as every candidate before it has answered; if none does, the first one is returned as dead.
+function firstGoodHls(urls) {
+  if (!urls.length) return Promise.resolve(null);
+  return new Promise(function (resolve) {
+    var res = [];
+    function settle() {
+      var i;
+      for (i = 0; i < urls.length; i++) {
+        if (!res[i]) return;
+        if (res[i].p.ok) return resolve({ url: urls[i], headers: res[i].hd, quality: res[i].p.quality });
+      }
+      resolve({ dead: true, url: urls[0], headers: res[0].hd, quality: res[0].p.quality });
+    }
+    urls.forEach(function (u, i) {
+      var hd = headersFor(u);
+      probeHls(u, hd).then(function (p) {
+        if (!p.ok) log('dead candidate', hostOf(u), p.why);
+        res[i] = { p: p, hd: hd };
+        settle();
+      });
+    });
   });
 }
 function hostOf(u) { var m = /^https?:\/\/([^\/?#]+)/i.exec(u || ''); return m ? m[1] : '?'; }
@@ -240,44 +300,47 @@ function englishSubtitles(list) {
 }
 
 // One server -> array of playable entries ({ name, quality, url, headers, subtitles, rank }). Never rejects.
-function resolveServer(code, token, skipProbe) {
+function resolveServer(code, token, skipProbe, sink) {
   var info = SERVERS[code] || { name: 'Server ' + code, rank: 30 };
   var showDead = settings().showUnavailable;
   return fetchJson(API + '/' + token, SITE_HEADERS).then(function (j) {
     var sources = (j && j.sources || []).filter(function (s) { return s && s.url; });
-    if (!sources.length) return [];
+    if (!sources.length) return;
     var subs = settings().subtitles ? englishSubtitles(j.subtitles) : [];
     return Promise.all(sources.slice(0, 4).map(function (src) {
-      var type = String(src.type || '').toLowerCase();
-      if (type === 'mp4') {
-        var u = candidates(src)[0];
-        if (!u) return null;
-        var hd = headersFor(u);
-        var q4 = labelFromText(src.quality) || '';
-        if (skipProbe) return { name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: true, dead: true };
-        return probeMp4(u, hd).then(function (p) {
-          if (!p.ok) {
-            log(info.name, 'mp4 dead', p.why);
-            return showDead ? { name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: true, dead: true } : null;
-          }
-          return { name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: !!info.noAuto };
+      // one source -> at most one entry, pushed to the sink as soon as it is verified; a failing source never takes the others down
+      return Promise.resolve().then(function () {
+        var type = String(src.type || '').toLowerCase();
+        if (type === 'mp4') {
+          var u = candidates(src)[0];
+          if (!u) return;
+          var hd = headersFor(u);
+          var q4 = labelFromText(src.quality) || '';
+          if (skipProbe) { sink.push({ name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: true, dead: true }); return; }
+          return probeMp4(u, hd).then(function (p) {
+            if (!p.ok) {
+              log(info.name, 'mp4 dead', p.why);
+              if (showDead) sink.push({ name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: true, dead: true });
+              return;
+            }
+            sink.push({ name: info.name, quality: q4, url: u, headers: hd, subtitles: subs, rank: info.rank, format: 'mp4', noAuto: !!info.noAuto });
+          });
+        }
+        var urls = candidates(src);
+        var start = looksLikeEmbed(src.url)
+          ? fetchText(src.url, {}).then(function (r) { var m = extractM3u8(r.text); return m ? [m] : []; })
+          : Promise.resolve(urls);
+        return start.then(function (us) {
+          if (skipProbe) return us.length ? { dead: true, url: us[0], headers: headersFor(us[0]), quality: '' } : null;
+          return firstGoodHls(us);
+        }).then(function (g) {
+          if (!g || (g.dead && !showDead && !skipProbe)) return;
+          sink.push({ name: info.name, quality: g.quality || labelFromText(src.quality), url: g.url, headers: g.headers, subtitles: subs, rank: info.rank, format: 'hls', noAuto: g.dead ? true : !!info.noAuto, dead: !!g.dead });
         });
-      }
-      var urls = candidates(src);
-      var start = looksLikeEmbed(src.url)
-        ? fetchText(src.url, {}).then(function (r) { var m = extractM3u8(r.text); return m ? [m] : []; })
-        : Promise.resolve(urls);
-      return start.then(function (us) {
-        if (skipProbe) return us.length ? { dead: true, url: us[0], headers: headersFor(us[0]), quality: '' } : null;
-        return firstGoodHls(us, 0);
-      }).then(function (g) {
-        if (!g || (g.dead && !showDead && !skipProbe)) return null;
-        return { name: info.name, quality: g.quality || labelFromText(src.quality), url: g.url, headers: g.headers, subtitles: subs, rank: info.rank, format: 'hls', noAuto: g.dead ? true : !!info.noAuto, dead: !!g.dead };
-      });
-    })).then(function (rows) { return rows.filter(Boolean); });
+      }).then(null, function (e) { log(info.name, 'source failed:', String(e && e.message || e)); });
+    }));
   }).then(null, function (e) {
     log(info.name, 'failed:', String(e && e.message || e));
-    return [];
   });
 }
 
@@ -291,12 +354,12 @@ function unwrapProxy(url) {
 }
 
 // Rivestream (third party, the site calls it too). provider: 'citadel'.
-function resolveRive(provider, label, rank, type, id, season, episode) {
+function resolveRive(provider, label, rank, type, id, season, episode, sink) {
   var u = RIVE + '?provider=' + provider + '&id=' + encodeURIComponent(id);
   if (type === 'tv') u += '&season=' + season + '&episode=' + episode;
   return fetchJson(u, {}).then(function (j) {
     var d = j && j.data, srcs = d && d.sources || [];
-    if (!srcs.length) return [];
+    if (!srcs.length) return;
     var subs = [];
     if (settings().subtitles) {
       (d.captions || []).forEach(function (c) {
@@ -318,32 +381,23 @@ function resolveRive(provider, label, rank, type, id, season, episode) {
       if (!english && !settings().otherLangs) return null;
       var probe = isHls ? probeHls(url, hd) : probeMp4(url, hd);
       return probe.then(function (p) {
-        if (!p.ok) { log(label, 'dead', p.why); return null; }
-        return { name: label, quality: q || p.quality || '', url: url, headers: hd, subtitles: subs, rank: rank, format: isHls ? 'hls' : 'mp4', language: lang, noAuto: !english };
+        if (!p.ok) { log(label, 'dead', p.why); return; }
+        sink.push({ name: label, quality: q || p.quality || '', url: url, headers: hd, subtitles: subs, rank: rank, format: isHls ? 'hls' : 'mp4', language: lang, noAuto: !english });
       });
-    })).then(function (rows) {
-      // Citadel lists several dubs (Hindi, Tamil, ...): keep every English entry, but only the best quality of each other language.
-      var seen = {};
-      return rows.filter(Boolean).sort(function (a, b) { return heightOf(b.quality) - heightOf(a.quality); }).filter(function (e) {
-        if (!e.noAuto) return true;
-        if (seen[e.language]) return false;
-        seen[e.language] = true;
-        return true;
-      });
-    });
-  }).then(null, function (e) { log(label, 'failed:', String(e && e.message || e)); return []; });
+    }));
+  }).then(null, function (e) { log(label, 'failed:', String(e && e.message || e)); });
 }
 
 // Eren: the site's default server, not in the API list (the site's JS asks cno.to itself). cno.to answers 403 unless the User-Agent looks like a
 // browser or ExoPlayer ("Mozilla/5.0 ... AppleWebKit/537.36" without a Chrome token, which is what the plugin runtime sends by default, gets 403),
 // and also 403s when Origin is the site. So: Chrome User-Agent, no Origin. The same header goes on the stream so the player's own User-Agent
 // does not break the playlist. Variants and segments live on a CDN (v.lumenbox.top, fMP4 behind .png/.webp names, content-type video/iso.segment).
-function resolveEren(type, id, season, episode) {
+function resolveEren(type, id, season, episode, sink) {
   var u = 'https://cno.to/api/s/21/' + (type === 'tv' ? 'tv/' + id + '/' + season + '/' + episode : 'movie/' + id) + '?v=3';
   var hd = { 'User-Agent': BROWSER_UA };
   return probeHls(u, hd).then(function (p) {
-    if (!p.ok) { log('Eren', 'no stream:', p.why); return []; }
-    return [{ name: 'Eren', quality: p.quality, url: u, headers: hd, subtitles: [], rank: 100, format: 'hls' }];
+    if (!p.ok) { log('Eren', 'no stream:', p.why); return; }
+    sink.push({ name: 'Eren', quality: p.quality, url: u, headers: hd, subtitles: [], rank: 100, format: 'hls' });
   });
 }
 
@@ -374,6 +428,7 @@ var cache = {};
 
 function run(id, type, season, episode) {
   var cfg = settings();
+  var sink = [];     // entries land here the moment they are verified, so the deadline can return whatever is done
   var list = API + '/l?t=' + type + '&i=' + id + '&se=' + season + '&ep=' + episode;
   var site = fetchJson(list, SITE_HEADERS).then(function (j) {
     var servers = j && j.servers || {}, jobs = [], code;
@@ -381,18 +436,29 @@ function run(id, type, season, episode) {
       if (!servers.hasOwnProperty(code)) continue;
       var skip = !!(SERVERS[code] && SERVERS[code].skip);
       if (skip && !cfg.showUnavailable) continue;
-      jobs.push(resolveServer(code, servers[code], skip));
+      jobs.push(resolveServer(code, servers[code], skip, sink));
     }
     log('server list', jobs.length, 'tokens');
-    return Promise.all(jobs).then(function (rows) { return [].concat.apply([], rows); });
-  }).then(null, function (e) { log('server list failed:', String(e && e.message || e)); return []; });
+    return Promise.all(jobs);
+  }).then(null, function (e) { log('server list failed:', String(e && e.message || e)); });
   var rive = cfg.rivestream
-    ? resolveRive('citadel', 'Levi (Citadel)', 60, type, id, season, episode)
-    : Promise.resolve([]);
-  var eren = resolveEren(type, id, season, episode);
-  return Promise.all([site, rive, eren]).then(function (res) {
-    var all = sortEntries(res[0].concat(res[1], res[2]));
-    if (!all.length) return [];
+    ? resolveRive('citadel', 'Levi (Citadel)', 60, type, id, season, episode, sink)
+    : Promise.resolve();
+  var eren = resolveEren(type, id, season, episode, sink);
+  return withDeadline(Promise.all([site, rive, eren]), DEADLINE_MS, function () {
+    var n = 0, k;
+    for (k = 0; k < sink.length; k++) if (!sink[k].dead) n++;
+    return n >= SOFT_MIN;
+  }).then(function (complete) {
+    var all = sortEntries(sink), seen = {};
+    // Citadel lists several dubs (Hindi, Tamil, ...): keep every English entry, but only the best quality of each other language.
+    all = all.filter(function (e) {
+      if (!e.language || /^english$/i.test(e.language)) return true;
+      if (seen[e.language]) return false;
+      seen[e.language] = true;
+      return true;
+    });
+    if (!all.length) return { out: [], partial: !complete };
     var live = all.filter(function (e) { return !e.dead; }), out = [], pick = null, k;
     if (live.length) {
       pick = live[0];
@@ -400,8 +466,8 @@ function run(id, type, season, episode) {
       out.push(toStream(pick, true));
     }
     all.forEach(function (e) { out.push(toStream(e, false)); });
-    log('returning', out.length, 'streams; auto', pick ? pick.name + ' ' + pick.quality : 'none (only unverified servers)');
-    return out;
+    log('returning', out.length, 'streams' + (complete ? '' : ' (deadline, partial)') + '; auto', pick ? pick.name + ' ' + pick.quality : 'none (only unverified servers)');
+    return { out: out, partial: !complete };
   });
 }
 
@@ -418,10 +484,10 @@ function getStreams(tmdbId, mediaType, season, episode) {
     }
     var key = type + ':' + id + ':' + s + ':' + e + ':' + (settings().subtitles ? 1 : 0) + (settings().rivestream ? 1 : 0) + (settings().otherLangs ? 1 : 0) + (settings().showUnavailable ? 1 : 0);
     var hit = cache[key];
-    if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.out);
-    return run(id, type, s, e).then(function (out) {
-      if (out.length) cache[key] = { at: Date.now(), out: out };
-      return out;
+    if (hit && Date.now() - hit.at < hit.ttl) return Promise.resolve(hit.out);
+    return run(id, type, s, e).then(function (res) {
+      if (res.out.length) cache[key] = { at: Date.now(), out: res.out, ttl: res.partial ? PARTIAL_CACHE_MS : CACHE_MS };
+      return res.out;
     }).then(null, function (err) {
       log('getStreams failed:', String(err && err.message || err));
       return [];

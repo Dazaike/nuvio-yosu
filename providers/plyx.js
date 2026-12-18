@@ -16,7 +16,8 @@ var TAG = '[Plyx]';
 var META_BASE = 'https://db.wecollege.net/3';
 var API_BASE = 'https://api.wecollege.net';
 var VIDY_REFERER = 'https://www.vidy.st/';
-var API_HEADERS = { 'Origin': 'https://www.vidy.st', 'Referer': VIDY_REFERER, 'Accept': 'application/json, text/plain, */*' };
+// Accept-Language is mandatory: api.wecollege.net answers 403 {"error":"forbidden"} without it (Node fetch/browsers add one on their own, Nuvio's OkHttp does not).
+var API_HEADERS = { 'Origin': 'https://www.vidy.st', 'Referer': VIDY_REFERER, 'Accept': 'application/json, text/plain, */*', 'Accept-Language': 'en-US,en;q=0.9' };
 var STREAM_HEADERS = { 'Referer': VIDY_REFERER };
 var CACHE_MS = 5 * 60 * 1000;
 var SEED_MS = 25 * 1000; // the API says 30 s
@@ -386,6 +387,18 @@ else { global.getStreams = getStreams; global.onSettings = onSettings; }
     return m[2].toUpperCase() === 'MB' ? n / 1024 : n;
   }
 
+  // Bare heights ("1080", 2160, "4K") become "1080p" / "2160p" so Nuvio's resolution filters and parseRes recognise them.
+  function fixQuality(s) {
+    var q = s.quality;
+    if (q === undefined || q === null || q === '') return s;
+    var f = String(q).trim(), m = /^(\d{3,4})$/.exec(f);
+    f = m ? m[1] + 'p' : /^(4k|uhd)$/i.test(f) ? '2160p' : f;
+    if (f === q) return s;
+    var o = {}; for (var k in s) o[k] = s[k];
+    o.quality = f;
+    return o;
+  }
+
   function apply(streams) {
     if (!Array.isArray(streams)) return streams;
     var st = settings();
@@ -399,6 +412,7 @@ else { global.getStreams = getStreams; global.onSettings = onSettings; }
     var rows = [];
     streams.forEach(function (s, n) {
       if (!s) return;
+      s = fixQuality(s);
       var t = textOf(s), res = parseRes(t), gb = parseGB(t), low = t.toLowerCase();
       if (res !== 'unknown' && !allowed[res]) return;
       if (gb !== null && ((minGB !== null && gb < minGB) || (maxGB !== null && gb > maxGB))) return;

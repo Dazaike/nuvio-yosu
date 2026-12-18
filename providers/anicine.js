@@ -238,18 +238,19 @@ function aniToStreams(list, ctx) {
   return out;
 }
 
-// ---------------------------------------------------------------- TMDB meta (through zxcstream's key-free metadata endpoints, reshaped to TMDB field names) and anime id mapping
-// (anicine.sbs, which used to host a TMDB/AniList proxy, no longer resolves and its successor anicine.live sits behind a Cloudflare challenge.)
-var ANI_ZX = 'https://zxcstream.cc';
+// ---------------------------------------------------------------- TMDB meta (public TMDB v3 key shared with the other Yosu providers) and anime id mapping
+// (zxcstream.cc used to proxy key-free TMDB metadata but that route is gone; anicine.sbs/.live offer no usable proxy either.)
+var ANI_TMDB = 'https://api.themoviedb.org/3';
+var ANI_TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 function aniTmdb(ctx, path) {
   var m = /^\/(tv|movie)\/(\d+)(?:\/season\/(\d+))?$/.exec(path);
   if (!m) return Promise.reject(new Error('bad tmdb path'));
-  var url = m[3] !== undefined ? ANI_ZX + '/backend/metadata/season/' + m[2] + '/season/' + m[3] : ANI_ZX + '/backend/metadata/details/' + m[1] + '/' + m[2];
-  return aniJson(ctx, url + '?language=en-US', { headers: { Referer: ANI_ZX + '/' } }).then(function (r) {
+  var url = ANI_TMDB + path + '?api_key=' + ANI_TMDB_KEY + '&language=en-US' + (m[3] === undefined ? '&append_to_response=external_ids' : '');
+  return aniJson(ctx, url).then(function (r) {
     var d = r.json;
     if (d && m[3] === undefined && d.id) {
-      if (m[1] === 'tv') { d.name = d.title; d.first_air_date = d.release_date; }
-      d.origin_country = d.country ? [d.country] : [];
+      if (m[1] === 'tv') d.release_date = d.first_air_date;
+      if (!d.imdb_id && d.external_ids) d.imdb_id = d.external_ids.imdb_id;
     }
     return r;
   });
@@ -1682,6 +1683,18 @@ else { global.getStreams = getStreams; global.onSettings = onSettings; }
     return m[2].toUpperCase() === 'MB' ? n / 1024 : n;
   }
 
+  // Bare heights ("1080", 2160, "4K") become "1080p" / "2160p" so Nuvio's resolution filters and parseRes recognise them.
+  function fixQuality(s) {
+    var q = s.quality;
+    if (q === undefined || q === null || q === '') return s;
+    var f = String(q).trim(), m = /^(\d{3,4})$/.exec(f);
+    f = m ? m[1] + 'p' : /^(4k|uhd)$/i.test(f) ? '2160p' : f;
+    if (f === q) return s;
+    var o = {}; for (var k in s) o[k] = s[k];
+    o.quality = f;
+    return o;
+  }
+
   function apply(streams) {
     if (!Array.isArray(streams)) return streams;
     var st = settings();
@@ -1695,6 +1708,7 @@ else { global.getStreams = getStreams; global.onSettings = onSettings; }
     var rows = [];
     streams.forEach(function (s, n) {
       if (!s) return;
+      s = fixQuality(s);
       var t = textOf(s), res = parseRes(t), gb = parseGB(t), low = t.toLowerCase();
       if (res !== 'unknown' && !allowed[res]) return;
       if (gb !== null && ((minGB !== null && gb < minGB) || (maxGB !== null && gb > maxGB))) return;
