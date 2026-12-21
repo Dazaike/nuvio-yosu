@@ -38,8 +38,9 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Cuebox | cuebox.tv | none | Vidrock (Atlas, Nova, Lyra, Elara, Vega), VidSrc (gated per IP when over its cap) |
 | Cinejoy | cinejoy.pk | none | Light (up to 2160p), Nebula (1080p); Polaris (off). Signs requests with a ported wasm; if every title starts failing, run `npm install` then `node build.js --refresh` in `tools/cinejoy`, then `node build.js` in the repo root |
 | ArrowTV | arrowtv.net | none | Jennifer 4K (HLS, up to 2160p), Sadie (HLS), Zendaya (HEVC DASH, off) |
+| ThugTV | thugtv.cc | none | Citadel (720p), Velvet (HEVC, up to 2160p), Knight (1080p, flaky), Prime (up to 2160p, often busy). The API rate-limits bursts (429) |
 
-Three providers want a cookie or token because Cloudflare decided your TV box is a threat. The other twenty-one just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
+Three providers want a cookie or token because Cloudflare decided your TV box is a threat. The other twenty-two just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 ## Settings (gear on each provider)
 
