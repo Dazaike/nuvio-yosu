@@ -3,7 +3,8 @@
   "name": "CF Clearance Copier",
   "version": "1.0.0",
   "description": "Shows the cf_clearance cookie and your User-Agent for the current site, to copy or save as cf.json.",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "permissions": ["cookies", "activeTab", "downloads"],
   "host_permissions": ["<all_urls>"],
-  "action": { "default_popup": "popup.html", "default_title": "Copy cf_clearance" }
+  "action": { "default_popup": "popup.html", "default_title": "Copy cf_clearance", "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" } }
 }
