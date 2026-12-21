@@ -27,6 +27,7 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | MoanaTV | moanatv.live | bot-check pass (about 2 h): set "Pass server" to your yosu-box `/moanatv/pass` (it mints one in Chrome and renews it), or paste one from `tools/moanatv-pass.js` | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
 | PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
+| Vivarium | vivarium.st | none | Poseidon, Hemera, Hermes, Nyx, Tyche, Thetis, Crius, Zephyrus, Hyperion, Theia, Calliope |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
 | Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno; extra (off): Seattle, Chicago, Atlanta, Oakland, Vegas; dubs (off): Munich, Paris |
 | SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Dracula, Vega, Callisto HEVC, Luna), VidQueen (Bloodstone, Amethyst, Nightshade (off)) |
@@ -58,8 +59,10 @@ Nothing is sent anywhere. It is a clipboard button, not a startup.
 - Edit `src/<id>.js`, never `providers/`. `node build.js` writes each `providers/<id>.js` as `src/<id>.js` plus `tail.js`
   (the shared settings code). Commit `providers/` too, because that is what Nuvio fetches.
 - Bump the provider's `version` and the repo `version` in `manifest.json`, or Nuvio will cheerfully keep the old file.
-- Vivarium is parked: vivarium.st replaced its request signing with a bytecode VM, so the provider returns nothing and is
-  not in `manifest.json`. `src/vivarium.js` and `tools/refresh-vivarium.js` are kept for when the new scheme is worked out.
+- Vivarium returns nothing after a site deploy? Its signing constants went stale:
+  `node tools/refresh-vivarium.js && node build.js`, then bump its version. (Signing is a wasm signer plus a small
+  computeProof bytecode VM on the site; the tool solves the Anubis gate, decrypts the build's chunks and re-extracts
+  every constant from the live site.)
 
 ## Self-host (optional)
 

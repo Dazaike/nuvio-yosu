@@ -9,15 +9,20 @@ var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 var SITE = 'https://vivarium.st';  // Yosu: vivarium.su now 301-redirects here; the same /api/* answers on both hosts
 // Build constants of the current vivarium.su front end (x-cv header + the 64-hex value appended to every signed message).
 // They change when the site ships a new build; `node tools/refresh-vivarium.js` re-extracts them from the live site.
-var VIV_CV = '8ea030838b8a';
-var VIV_CVKEY = '69ad357e1e5d2c301d162bcd59f57011e67d91287fb125488bb288456a93018d';
-// 64 ASCII bytes used as the HMAC-SHA256 key (recovered from the site's hkf9.bin signer: data[0..64] ^ data[64 + (i & 7)]).
-var VIV_SIG_KEY = '6af5200a03de9a234734d3ef385c84490dc4164881e408450b6c35973803bded';
+var VIV_CV = 'bfbe0daa4503';
+var VIV_CVKEY = '5f32c057441aee77f4247e28c25ff104517256dcda7c04dea51a8c9288dd5916';
+// 64 ASCII bytes used as the HMAC-SHA256 key (recovered from the signer wasm by replaying its key generator).
+var VIV_SIG_KEY = 'a6a4640a38c1337737b50f8dd589e3b96715cae7bab6a8d0d55e9dc1a41c5dd1';
 // Constants of the signer wasm's `pow` export (proof of work for /api/e, see powSolve); re-extracted by the same script.
-var VIV_POW_XOR = 419377953;
-var VIV_POW_ROT = 14;
-var VIV_POW_MUL = 630688029;
-var VIV_POW_ORDER = '210';
+var VIV_POW_XOR = 4251152164;
+var VIV_POW_ROT = 22;
+var VIV_POW_MUL = 2476564355;
+var VIV_POW_ORDER = '102';
+// Constants of the site's computeProof bytecode VM (the second half of x-pow, see computeProof); re-extracted by the same script.
+var VIV_PF_T = [3647586557, 965768845, 483155425, 2087001107];
+var VIV_PF_Y = [4, 1, 4, 2, 1, 1398307273, 1, 2975153423, 4, 3, 4, 1];
+var VIV_PF_N1 = [4, 2, 4, 2, 2, 26, 0, 266165801, 3, 2029803301, 2, 14, 4, 2, 4, 3];
+var VIV_PF_N2 = [4, 0, 4, 0, 4, 3, 3, 2173379604, 3, 2542186590, 2, 5, 1, 2040897497, 4, 2];
 
 var SHOW_ALL = true;         // list every source after the Auto pick
 var WANT_SUBTITLES = true;   // fetch English subtitles (/api/os) and attach them to the stream as data: URIs
@@ -167,6 +172,33 @@ function powSolve(nonce, bits) {
   return -1;
 }
 
+// Second half of x-pow (`x,p`): the site runs a tiny bytecode VM over x and hashes String(mix) + nonce (first 4 bytes BE).
+function pfMix(prog, x) {
+  var acc = x >>> 0, i, op, val;
+  for (i = 0; i < prog.length; i += 2) {
+    op = prog[i]; val = prog[i + 1];
+    if (op === 0) acc = (acc ^ val) >>> 0;
+    else if (op === 1) acc = Math.imul(acc, val) >>> 0;
+    else if (op === 2) acc = ((acc << val) | (acc >>> (32 - val))) >>> 0;
+    else if (op === 3) acc = (acc + val) >>> 0;
+    else acc = (acc ^ VIV_PF_T[val]) >>> 0;
+  }
+  return acc >>> 0;
+}
+function computeProof(x, nonce) {
+  if (x < 0) return (pfMix(VIV_PF_N1, x) ^ pfMix(VIV_PF_N2, x)) >>> 0;
+  var i = pfMix(VIV_PF_Y, x >>> 0);
+  var h = sha256(utf8Bytes(String(i) + nonce));
+  return ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0;
+}
+// x-pow header value: `x` or `x,p` (the site omits p when it is 0).
+function powHeader(nonce, bits) {
+  var x = powSolve(nonce, bits);
+  if (x < 0) return '';
+  var p = computeProof(x, nonce);
+  return p ? String(x) + ',' + String(p) : String(x);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // transport
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -226,6 +258,7 @@ function signedGet(path, nonce, what, extra, signal) {
 }
 
 var powBits = 12;  // proof-of-work difficulty announced by /api/n in its x-b header
+var powOnEs = false;  // x-es: 1 when /api/es also needs x-nonce + x-pow
 var NONCE_MS = 6000;
 var NONCE_HEDGE_MS = 1500;
 function getNoncesOnce() {
@@ -234,6 +267,7 @@ function getNoncesOnce() {
     try {
       var b = r.headers && r.headers.get && r.headers.get('x-b');
       if (b !== null && b !== undefined && b !== '' && !isNaN(+b)) powBits = +b;
+      powOnEs = !!(r.headers && r.headers.get && r.headers.get('x-es') === '1');
     } catch (e) { }
     return r.ok ? r.json() : [];
   }).then(function (a) { return a && a.length ? a : []; })
@@ -370,9 +404,9 @@ function fastRound(query, nonceFor) {
     return withTimeout(Promise.resolve().then(function () {
       var headers = { 'x-way': 'play' };
       if (powBits > 0) {
-        var x = powSolve(nonce, powBits);
-        if (x < 0) throw new Error('proof of work unsolved');
-        headers['x-pow'] = String(x);
+        var ph = powHeader(nonce, powBits);
+        if (!ph) throw new Error('proof of work unsolved');
+        headers['x-pow'] = ph;
       }
       return signedGet('/api/e?' + query + '&only=' + p, nonce, '/api/e only=' + p, headers);
     }).then(function (r) { return r.ok ? r.json() : null; }), FAST_TIMEOUT_MS, 'fast ' + p).then(function (d) {
@@ -464,9 +498,14 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   var query = 'id=' + encodeURIComponent(tmdbId) + '&type=' + (isTv ? 'tv' : 'movie') + (isTv ? '&s=' + (season || 1) + '&e=' + (episode || 1) : '');
 
   return getNonces().then(function (nonces) {
-    log('nonces', nonces.length, 'pow bits', powBits);
+    log('nonces', nonces.length, 'pow bits', powBits, 'pow on es', powOnEs);
     var subsP = fetchSubtitles(query, nonces), esDone = null, esAbort = typeof AbortController === 'function' ? new AbortController() : null;
-    var esP = signedGet('/api/es?' + query, nonces[0] || '', '/api/es', null, esAbort && esAbort.signal).then(function (r) {
+    var esExtra = null;
+    if (powOnEs && nonces[0] && powBits > 0 && powBits <= POW_MAX_BITS) {
+      var esPow = powHeader(nonces[0], powBits);
+      if (esPow) esExtra = { 'x-pow': esPow };
+    }
+    var esP = signedGet('/api/es?' + query, nonces[0] || '', '/api/es', esExtra, esAbort && esAbort.signal).then(function (r) {
       if (!r.ok) { log('ES failed', r.status); return ''; }
       return r.text();
     }).then(function (text) {
@@ -496,5 +535,5 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   }).catch(function (e) { log('FATAL', String(e && e.message || e)); return { v: [], full: false }; });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, sign: sign, _internals: { powSolve: powSolve, parseSse: parseSse, toCandidates: toCandidates, score: score, hmacSha256Hex: hmacSha256Hex, utf8Bytes: utf8Bytes, base64: base64 } };
+if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, sign: sign, _internals: { powSolve: powSolve, computeProof: computeProof, powHeader: powHeader, parseSse: parseSse, toCandidates: toCandidates, score: score, hmacSha256Hex: hmacSha256Hex, utf8Bytes: utf8Bytes, base64: base64 } };
 else { global.getStreams = getStreams; }
