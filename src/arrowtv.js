@@ -1,0 +1,194 @@
+// ArrowTV (arrowtv.net) Nuvio local scraper.
+// arrowtv.net only wraps the Cinezo player (player.cinezo.live), which resolves streams from three public backends
+// by TMDB id. This plugin asks those backends directly with the headers the player sends (see README).
+// ES5 promise chains, no Buffer/TextEncoder/crypto/setTimeout. Never throws, never rejects.
+
+var LOG = '[ArrowTV]';
+// Same UA Nuvio sends by default; the longer "(KHTML, like Gecko) Chrome/131.0.0.0 Safari" form gets a 403 from flikhub and yenime.
+var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+var PLAYER = 'https://player.cinezo.live';
+var HEADERS = { 'User-Agent': UA, 'Referer': PLAYER + '/', 'Origin': PLAYER, 'Accept': '*/*' };
+var CACHE_MS = 5 * 60 * 1000;
+var cache = {};
+
+function log() {
+  try { console.log.apply(console, [LOG].concat([].slice.call(arguments))); } catch (e) {}
+}
+
+function settings() {
+  var s = (typeof SCRAPER_SETTINGS !== 'undefined' && SCRAPER_SETTINGS) || {};
+  return {
+    dash: s.dash === true || s.dash === 'true',
+    subs: s.subs !== false && s.subs !== 'false'
+  };
+}
+
+function onSettings() {
+  return [
+    { type: 'header', label: 'ArrowTV' },
+    { type: 'info', label: 'Streams come from the Cinezo player that arrowtv.net embeds. No cookie or login needed.' },
+    { type: 'toggle', key: 'dash', label: 'Include Zendaya (HEVC DASH, up to 1080p, slow and sometimes 502)', defaultValue: false },
+    { type: 'toggle', key: 'subs', label: 'Attach English subtitles', defaultValue: true }
+  ];
+}
+
+function getJson(url) {
+  return fetch(url, { headers: HEADERS }).then(function (r) {
+    if (!r || !r.ok) return null;
+    return r.text().then(function (t) {
+      try { return JSON.parse(t); } catch (e) { return null; }
+    });
+  }).catch(function (e) { log('fetch failed', url.split('?')[0], String(e && e.message || e)); return null; });
+}
+
+function heightOf(q) {
+  var m = /(\d{3,4})\s*p?/i.exec(String(q || ''));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function labelFromResolution(res) {
+  var m = /^(\d+)x(\d+)$/.exec(String(res || ''));
+  if (!m) return '';
+  var w = +m[1], h = +m[2];
+  if (w >= 3200 || h >= 2000) return '2160p';
+  if (w >= 2300 || h >= 1300) return '1440p';
+  if (w >= 1700 || h >= 900) return '1080p';
+  if (w >= 1100 || h >= 600) return '720p';
+  return h ? h + 'p' : '';
+}
+
+function isTv(type) { return type === 'tv'; }
+
+// Jennifer: punkflix.net, HLS master with several audio tracks (English present) and English .vtt subtitles.
+function inlineSub(x) {
+  return fetch(x.url, { headers: HEADERS }).then(function (r) {
+    if (!r || !r.ok) return null;
+    return r.text().then(function (t) {
+      if (!t || t.indexOf('-->') < 0) return null;
+      return { url: 'data:text/vtt;charset=utf-8,' + encodeURIComponent(t), lang: 'en', label: x.label };
+    });
+  }).catch(function () { return null; });
+}
+
+function jennifer(id, tv, s, e) {
+  var url = tv ? 'https://punkflix.net/tv/' + id + '/' + s + '/' + e + '.json' : 'https://punkflix.net/movie/' + id + '.json';
+  return getJson(url).then(function (j) {
+    if (!j || !j.stream) return null;
+    var u = j.stream.hls || j.stream.original;
+    if (!u || !/\.m3u8/.test(u)) return null;
+    var wanted = [];
+    (j.subtitles || []).forEach(function (x) {
+      if (x && x.url && x.language === 'eng' && wanted.length < 2) wanted.push({ url: x.url, label: 'English' + (x.title ? ' ' + x.title : '') });
+    });
+    // The subtitle host wants the player's Referer and Nuvio cannot send headers for subtitles, so inline them.
+    return Promise.all(wanted.map(inlineSub)).then(function (subs) {
+      var q = labelFromResolution(j.quality && j.quality.resolution) || '1080p';
+      return { server: 'Jennifer', streams: [{ url: u, quality: q }], subtitles: subs.filter(Boolean) };
+    });
+  });
+}
+
+// Sadie / Berlin share the flikhub proxy. Sadie answers with one media playlist per quality (+ mirrors).
+function flikhub(id, tv, s, e, source, name) {
+  var base = 'https://proxy1.flikhub.net/' + (tv ? 'tv?id=' + id + '&season=' + s + '&episode=' + e : 'movie?id=' + id);
+  return getJson(base + '&mode=json&sources=' + source + '&hevc=1').then(function (j) {
+    if (!j || !j.source || !j.source.url) return null;
+    var seen = {}, seenUrl = {}, streams = [];
+    var list = (j.source.qualities || []).slice();
+    list.sort(function (a, b) { return heightOf(b.quality) - heightOf(a.quality); });
+    list.forEach(function (x) {
+      if (!x || !x.url || seenUrl[x.url]) return;
+      var h = heightOf(x.quality);
+      var key = h || String(x.quality);
+      if (seen[key]) return;
+      seen[key] = 1;
+      seenUrl[x.url] = 1;
+      streams.push({ url: x.url, quality: h ? h + 'p' : (x.quality || 'Auto') });
+    });
+    if (!streams.length) streams.push({ url: j.source.url, quality: '' });
+    var subs = [];
+    (j.subtitles || []).forEach(function (x) {
+      if (x && x.file && /^english\d*$/i.test(String(x.label || '')) && subs.length < 2) subs.push({ url: x.file, lang: 'en', label: 'English' });
+    });
+    return { server: name, streams: streams, subtitles: subs };
+  });
+}
+
+// Zendaya: proxy.yenime.net, DASH with HEVC video (1080p when the title has it).
+function zendaya(id, tv, s, e) {
+  var url = tv ? 'https://proxy.yenime.net/tv?id=' + id + '&season=' + s + '&episode=' + e + '&mode=json&sources=zendaya&hevc=1'
+    : 'https://proxy.yenime.net/movie?id=' + id + '&mode=json&sources=zendaya&hevc=1';
+  return getJson(url).then(function (j) {
+    var u = j && j.source && j.source.url;
+    if (!u) return null;
+    // The json can name an mpd that is already gone (410), so check the manifest itself and read the top height from it.
+    return fetch(u, { headers: HEADERS }).then(function (r) {
+      if (!r || !r.ok) return null;
+      return r.text().then(function (t) {
+        if (!t || t.indexOf('<MPD') < 0) return null;
+        var top = 0, re = /height="(\d+)"/g, m;
+        while ((m = re.exec(t))) { if (+m[1] > top) top = +m[1]; }
+        return { server: 'Zendaya (HEVC DASH)', streams: [{ url: u, quality: top ? top + 'p' : '' }], subtitles: [] };
+      });
+    });
+  });
+}
+
+function safe(p) { return p.then(function (r) { return r; }, function (e) { log('source error', String(e && e.message || e)); return null; }); }
+
+function build(results, cfg) {
+  var out = [];
+  var jen = null, sad = null, zen = null;
+  results.forEach(function (r) {
+    if (!r) return;
+    if (r.server === 'Jennifer') jen = r; else if (r.server === 'Sadie') sad = r; else zen = r;
+  });
+  var best = jen || sad || zen;
+  if (!best) return out;
+  function subsFor(r) {
+    if (!cfg.subs) return [];
+    var subs = (r && r.subtitles && r.subtitles.length ? r.subtitles : null) || (jen && jen.subtitles.length ? jen.subtitles : null) || (sad && sad.subtitles.length ? sad.subtitles : null) || [];
+    return subs.slice(0, 2);
+  }
+  function entry(name, title, st, r) {
+    return { name: name, title: title, url: st.url, quality: st.quality, size: '', headers: HEADERS, subtitles: subsFor(r) };
+  }
+  out.push(entry('ArrowTV Auto (Best)', best.server + (best.streams[0].quality ? ' ' + best.streams[0].quality : ''), best.streams[0], best));
+  [jen, sad, zen].forEach(function (r) {
+    if (!r) return;
+    if (r === zen && !cfg.dash) return;
+    r.streams.forEach(function (st) {
+      out.push(entry('ArrowTV ' + r.server, r.server + (st.quality ? ' ' + st.quality : ''), st, r));
+    });
+  });
+  return out;
+}
+
+function getStreams(tmdbId, mediaType, season, episode) {
+  try {
+    var id = String(tmdbId == null ? '' : tmdbId).trim();
+    if (!/^\d{1,9}$/.test(id)) return Promise.resolve([]);
+    var tv = isTv(mediaType);
+    if (!tv && mediaType !== 'movie') return Promise.resolve([]);
+    var s = tv ? (parseInt(season, 10) >= 0 ? parseInt(season, 10) : 1) : 0;
+    var e = tv ? (parseInt(episode, 10) > 0 ? parseInt(episode, 10) : 1) : 0;
+    var cfg = settings();
+    var key = [id, tv ? 'tv' : 'movie', s, e, cfg.dash, cfg.subs].join(':');
+    var hit = cache[key];
+    if (hit && Date.now() - hit.t < CACHE_MS) return Promise.resolve(hit.v);
+    var jobs = [safe(jennifer(id, tv, s, e)), safe(flikhub(id, tv, s, e, 'sadie', 'Sadie'))];
+    if (cfg.dash) jobs.push(safe(zendaya(id, tv, s, e)));
+    return Promise.all(jobs).then(function (results) {
+      var out = build(results, cfg);
+      log(mediaType, id, tv ? 'S' + s + 'E' + e : '', '->', out.length, 'streams');
+      if (out.length) cache[key] = { t: Date.now(), v: out };
+      return out;
+    }).catch(function (err) { log('failed', String(err && err.message || err)); return []; });
+  } catch (err) {
+    log('failed', String(err && err.message || err));
+    return Promise.resolve([]);
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { getStreams: getStreams, onSettings: onSettings };
+else { global.getStreams = getStreams; global.onSettings = onSettings; }

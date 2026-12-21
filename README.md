@@ -34,8 +34,12 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | AniCine | anicine.live | none | Vidbolt (Orion, Callisto), VaPlayer, Vidrift, Vidstuck (Ursa), Zxcstream (Alatreon), Vumeto (Astra); anime: Zoko, Megaplay, TryEmbed, AnimeTVPlus; slow hosts (off): Vumeto Flux (exp), Filmu (exp); other audio (off): Mikaza |
 | SnugTV | snugtv.one | none | Zephyr, Orbit, Edge, Ember, Comet, Flux, Citadel, Prism (HEVC), Nimbus (last resort) |
 | Ghostflix | ghostflix.st | none | Orion, Stray, Dracula, Vega, Callisto (HEVC), Luna (off), Quantum (exp, off) |
+| CineLite | cinelite.st | **token** (24 h, tied to the User-Agent): set "Token server" to your yosu-box `/cinelite/clearance` (it mints one in Chrome and renews it), or paste the clearance and User-Agent | Oscar Vault, Neb, Cinemate, VM, Castle, ThugTV (1080p HLS and MP4, up to 120 requests a minute) |
+| Cuebox | cuebox.tv | none | Vidrock (Atlas, Nova, Lyra, Elara, Vega), VidSrc (gated per IP when over its cap) |
+| Cinejoy | cinejoy.pk | none | Light (up to 2160p), Nebula (1080p); Polaris (off). Signs requests with a ported wasm; if every title starts failing, run `npm install` then `node build.js --refresh` in `tools/cinejoy`, then `node build.js` in the repo root |
+| ArrowTV | arrowtv.net | none | Jennifer 4K (HLS, up to 2160p), Sadie (HLS), Zendaya (HEVC DASH, off) |
 
-Two providers want a cookie because Cloudflare decided your TV box is a threat. The other eighteen just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
+Three providers want a cookie or token because Cloudflare decided your TV box is a threat. The other twenty-one just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 ## Settings (gear on each provider)
 

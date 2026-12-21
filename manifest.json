@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.3.12",
+  "version": "1.4.0",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -424,6 +424,92 @@
       "contentLanguage": [
         "en"
       ]
+    },
+    {
+      "id": "cinelite",
+      "name": "CineLite",
+      "description": "cinelite.st streams (needs setup)",
+      "version": "1.1.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/cinelite.js",
+      "enabled": true,
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=cinelite.st&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
+    },
+    {
+      "id": "cuebox",
+      "name": "Cuebox",
+      "description": "cuebox.tv streams",
+      "version": "1.0.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/cuebox.js",
+      "enabled": true,
+      "formats": [
+        "m3u8"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=cuebox.tv&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
+    },
+    {
+      "id": "cinejoy",
+      "name": "Cinejoy",
+      "description": "cinejoy.pk streams",
+      "version": "1.0.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/cinejoy.js",
+      "enabled": true,
+      "formats": [
+        "m3u8"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=cinejoy.pk&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
+    },
+    {
+      "id": "arrowtv",
+      "name": "ArrowTV",
+      "description": "arrowtv.net streams",
+      "version": "1.0.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/arrowtv.js",
+      "enabled": true,
+      "formats": [
+        "m3u8",
+        "mpd"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=arrowtv.net&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
     }
   ]
 }

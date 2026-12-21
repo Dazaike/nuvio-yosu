@@ -1,0 +1,9 @@
+{
+  "name": "yosu-cinejoy-tools",
+  "private": true,
+  "description": "Rebuilds src/cinejoy.js: wasm2js (binaryen) + esbuild turn the site's crush.wasm into the JS inlined in the provider",
+  "dependencies": {
+    "binaryen": "^132.0.0",
+    "esbuild": "^0.28.2"
+  }
+}
