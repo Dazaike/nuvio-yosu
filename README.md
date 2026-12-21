@@ -24,7 +24,7 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | frameXTV | framextv.cc | none | giant, bowler, executioner, battle_copter, plus up to 5 the API offers |
 | 7Movies | 7movies.ac | none | BigBang, Evion, Vexon, Orion (HEVC) |
 | Cno | beta.cno.to | none | Auto (Best) plus per-quality entries (toggle); anime Library |
-| MoanaTV | moanatv.lfmx.app | none | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
+| MoanaTV | moanatv.live | bot-check pass (about 2 h): set "Pass server" to your yosu-box `/moanatv/pass` (it mints one in Chrome and renews it), or paste one from `tools/moanatv-pass.js` | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
 | PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |

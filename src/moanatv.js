@@ -9,6 +9,9 @@
 //      an HTML embed page on kaembed.net that contains the signed .m3u8.
 //   Both API hosts answer 403 unless the request carries Origin or Referer = the site. Proxied playlists and subtitles need the
 //   same header on every request, so the stream objects carry it. Direct CDN playlists need no header at all.
+//   Since Dec 2026 the list call must also carry h=<pass>, a Cloudflare Turnstile pass (valid ~2 h) that the site earns in the browser
+//   via POST /api/v/pass. Without it every token resolves to the decoy clip https://moanatv.live/watch-on-moanatv.mp4 ("Watch this on
+//   moanatv. instead"). Turnstile cannot be solved here, so the pass is pasted into the settings (tools/moanatv-pass.js prints one).
 //   TMDB ids are accepted as they are, no title lookup (the "ti" title parameter the site sends is not needed: lists were identical without it).
 // Third-party extra the site itself also uses: scrapper.rivestream.app provider "citadel" = "Levi (Multilang)". Its "vanguard" provider
 // ("Floch 4K") answered with an error after 12-15 s for every title tested, so it is not queried. Citadel mixes in Hindi / Tamil / Kannada
@@ -34,21 +37,43 @@ var T0 = Date.now();
 
 function log() { if (DEBUG) console.log.apply(console, ['[MoanaTV +' + (Date.now() - T0) + 'ms]'].concat([].slice.call(arguments))); }
 
-// Server table taken from the site's bundle. skip = listed but not shippable (reason in README).
+// Server table taken from the site's bundle (ids and names) and its /api/site/servers state (Dec 2026). off = the site itself has the
+// server switched off or off by default: only asked when "Show unavailable servers" is on. skip = listed but not shippable (reason below).
+// Eren (Pf3uKz, cno.to), Levi (6PLOeh, rivestream) and Floch (BLuGsQ) are added client-side by the site and never appear in the API list.
 var SERVERS = {
-  'fDpLwL': { name: 'Mikasa', gone: true, rank: 90 },
+  'fDpLwL': { name: 'Mikasa', rank: 90 },
   // Hange and Zeke sit on the relay, whose upstream cuts connections mid-segment now and then (seen in 4 of 18 matrix cases). They are
   // listed, but never picked as "Auto (Best)" while a steadier server has a stream.
   'i7My6U': { name: 'Hange 4K', rank: 95, noAuto: true },
-  '0ROiNP': { name: 'Zeke', gone: true, rank: 70, noAuto: true },
+  'SbSj3c': { name: 'Pieck 4K', rank: 88 },
   'tK4wQe': { name: 'Armin', rank: 80 },
+  'KHJIBw': { name: 'Kenny', rank: 76 },
+  'tpClz3': { name: 'Porco', rank: 74 },
+  '9OIuCO': { name: 'Hannes', rank: 72 },
+  'jU4vvZ': { name: 'Ymir', rank: 70 },
+  'cdyFJW': { name: 'Grisha', rank: 68 },
   'wmbOJV': { name: 'Erwin', rank: 60 },
-  'KNQkyN': { name: 'Reiner', gone: true, rank: 50 },
-  'drgYQh': { name: 'Jean', rank: 40 },
-  'ufebLW': { name: 'Historia', rank: 40 },
-  'Xhya9t': { name: 'Bertholdt', gone: true, rank: 40 },
-  '2Ap3RH': { name: 'Connie', gone: true, rank: 40 },
-  'XbNlZQ': { name: 'Sasha', gone: true, rank: 40 },
+  '0ROiNP': { name: 'Zeke', off: true, rank: 70, noAuto: true },
+  'KNQkyN': { name: 'Reiner', off: true, rank: 50 },
+  'drgYQh': { name: 'Jean', off: true, rank: 40 },
+  'ufebLW': { name: 'Historia', off: true, rank: 40 },
+  'Xhya9t': { name: 'Bertholdt', off: true, rank: 40 },
+  '2Ap3RH': { name: 'Connie', off: true, rank: 40 },
+  'XbNlZQ': { name: 'Sasha', off: true, rank: 40 },
+  'dQC6qO': { name: 'Falco', off: true, rank: 40 },
+  'YiFgBx': { name: 'Gabi', off: true, rank: 40 },
+  'UMYmXX': { name: 'Annie (Multilang)', off: true, rank: 35 },
+  'mnfG0Y': { name: 'Marco (Vietsub)', off: true, rank: 30 },
+  'UGIJKM': { name: 'Thomas', off: true, rank: 35 },
+  'P0wiFj': { name: 'Franz', off: true, rank: 35 },
+  '0S1JAV': { name: 'Colt', off: true, rank: 35 },
+  'C0GV84': { name: 'Abel', off: true, rank: 35 },
+  'y6E5PR': { name: 'Lynne (films)', off: true, rank: 35 },
+  'JRBS27': { name: 'Niccolo', off: true, rank: 35 },
+  'EAINmT': { name: 'Boris', off: true, rank: 35 },
+  'OwzfJU': { name: 'Anka', off: true, rank: 35 },
+  'aTd2e7': { name: 'Onyankopon (Hindi)', off: true, rank: 30 },
+  'MEPVZl': { name: 'Yelena (Hindi)', off: true, rank: 30 },
   'L2XXTD': { name: 'Jotaro (Sub)', rank: 85, anime: true },
   'vyE84U': { name: 'Jotaro (Dub)', rank: 84, anime: true },
   // anigato.lol proxies (need the site's Origin). Gyro's segments are served as fake PNG images from a slow image CDN (10+ s for
@@ -58,8 +83,16 @@ var SERVERS = {
   'HlJsop': { name: 'Jonathan (Sub)', rank: 65, anime: true },
   'SnrcZH': { name: 'Jonathan (Dub)', rank: 64, anime: true },
   '8n07rh': { name: 'Jodio (Sub)', rank: 62, anime: true },
-  '2RAHBL': { name: 'Jodio (Dub)', rank: 61, anime: true }
+  '2RAHBL': { name: 'Jodio (Dub)', rank: 61, anime: true },
+  '6WGRdx': { name: 'Dimo (Sub)', rank: 60, anime: true },
+  'kCGGQF': { name: 'Dimo (Dub)', rank: 59, anime: true },
+  'Qm7rTz': { name: 'Jolyne (Sub)', rank: 58, anime: true },
+  'bW3nXe': { name: 'Jolyne (Dub)', rank: 57, anime: true },
+  'thhnOK': { name: 'Kiyomi (Sub)', off: true, rank: 40, anime: true },
+  'PNSNtX': { name: 'Kiyomi (Dub)', off: true, rank: 40, anime: true }
 };
+
+var DECOY = /\/watch-on-moanatv\.mp4(\?|$)/i;   // what the API hands to clients that have no valid pass
 
 function settings() {
   var s = (typeof SCRAPER_SETTINGS !== 'undefined' && SCRAPER_SETTINGS) || {};
@@ -67,7 +100,9 @@ function settings() {
     subtitles: s.subtitles !== false,
     rivestream: s.rivestream !== false,
     otherLangs: s.other_langs !== false,
-    showUnavailable: s.show_unavailable === true
+    showUnavailable: s.show_unavailable === true,
+    pass: String(s.pass || '').replace(/\s+/g, ''),
+    passUrl: String(s.pass_url || '').replace(/\s+/g, '')
   };
 }
 
@@ -125,6 +160,20 @@ function fetchJson(url, headers) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return JSON.parse(r.text);
   });
+}
+
+// The bot-check pass: pasted into the settings, else fetched from a yosu-box (its /moanatv/pass endpoint keeps a fresh one minted
+// in a real Chrome). Fetched passes are reused until 10 minutes before they expire. Resolves '' when there is none.
+var passCache = null;
+function getPass(cfg) {
+  if (cfg.pass) return Promise.resolve(cfg.pass);
+  if (!cfg.passUrl) return Promise.resolve('');
+  if (passCache && passCache.url === cfg.passUrl && passCache.exp * 1000 - Date.now() > 10 * 60 * 1000) return Promise.resolve(passCache.pass);
+  return fetchJson(cfg.passUrl, {}).then(function (j) {
+    if (!j || typeof j.pass !== 'string' || typeof j.exp !== 'number') throw new Error('bad reply');
+    passCache = { url: cfg.passUrl, pass: j.pass, exp: j.exp };
+    return j.pass;
+  }).then(null, function (e) { log('pass server failed:', String(e && e.message || e)); return ''; });
 }
 
 // Quality label from the widest variant of a master playlist. Width, not height, because scope films are 3840x1600 / 1920x800.
@@ -304,7 +353,7 @@ function resolveServer(code, token, skipProbe, sink) {
   var info = SERVERS[code] || { name: 'Server ' + code, rank: 30 };
   var showDead = settings().showUnavailable;
   return fetchJson(API + '/' + token, SITE_HEADERS).then(function (j) {
-    var sources = (j && j.sources || []).filter(function (s) { return s && s.url; });
+    var sources = (j && j.sources || []).filter(function (s) { return s && s.url && !DECOY.test(s.url); });
     if (!sources.length) return;
     var subs = settings().subtitles ? englishSubtitles(j.subtitles) : [];
     return Promise.all(sources.slice(0, 4).map(function (src) {
@@ -416,12 +465,14 @@ var cache = {};
 function run(id, type, season, episode) {
   var cfg = settings();
   var sink = [];     // entries land here the moment they are verified, so the deadline can return whatever is done
-  var list = API + '/l?t=' + type + '&i=' + id + '&se=' + season + '&ep=' + episode;
-  var site = fetchJson(list, SITE_HEADERS).then(function (j) {
+  var site = getPass(cfg).then(function (pass) {
+    if (!pass) log('no pass: the API will answer with the decoy clip, which is dropped. Set a pass server or paste a pass in the settings.');
+    return fetchJson(API + '/l?t=' + type + '&i=' + id + '&se=' + season + '&ep=' + episode + '&h=' + encodeURIComponent(pass || 'none'), SITE_HEADERS);
+  }).then(function (j) {
     var servers = j && j.servers || {}, jobs = [], code;
     for (code in servers) {
       if (!servers.hasOwnProperty(code)) continue;
-      if (SERVERS[code] && SERVERS[code].gone) continue;   // listed by the API but answers 404/502 (audit Dec 2026)
+      if (SERVERS[code] && SERVERS[code].off && !cfg.showUnavailable) continue;   // switched off on the site itself
       var skip = !!(SERVERS[code] && SERVERS[code].skip);
       if (skip && !cfg.showUnavailable) continue;
       jobs.push(resolveServer(code, servers[code], skip, sink));
@@ -488,7 +539,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
 function onSettings() {
   return [
     { type: 'header', label: 'MoanaTV' },
-    { type: 'info', label: 'No account, cookie or key needed. Servers are named after the site\'s own server list.' },
+    { type: 'info', label: 'moanatv. now requires a bot-check pass that expires after about 2 hours. Easiest: run yosu-box on a PC at home (it mints a fresh one automatically) and enter its address below. Otherwise paste a pass by hand. Without any pass only the third-party Levi server returns streams.' },
+    { type: 'text', key: 'pass_url', label: 'Pass server (yosu-box)', placeholder: 'http://192.168.1.10:7861/moanatv/pass', description: 'Address of the yosu-box /moanatv/pass endpoint. The pass is fetched automatically and renewed before it expires.' },
+    { type: 'text', key: 'pass', label: 'Bot-check pass', placeholder: 'paste the pass value', description: 'The pass value printed by tools/moanatv-pass.js. Expires after about 2 hours; paste a fresh one when streams stop appearing.' },
     { type: 'toggle', key: 'subtitles', label: 'English subtitles', description: 'Attach up to two English subtitles when a server provides them.', defaultValue: true },
     { type: 'toggle', key: 'rivestream', label: 'Third-party server (Levi)', description: 'Also ask scrapper.rivestream.app, which the site itself uses for the Levi server.', defaultValue: true },
     { type: 'toggle', key: 'other_langs', label: 'Other-language audio (Levi)', description: 'List the Hindi, Tamil and other dubs Levi offers as extra entries (never chosen as Auto).', defaultValue: true },
