@@ -565,8 +565,10 @@ function sourceVidsrc(ctx, origin) {
     return getText(base + unescapeJsonUrl(m[1]), { "Referer": base + "/" }, 6000, "vidsrc player");
   }).then(function (r) {
     var tok = /"apiToken":"([^"]+)"/.exec(r.text), api = /"api":"([^"]+)"/.exec(r.text), sb = /"streamBase":"([^"]+)"/.exec(r.text);
-    if (!tok || !(api || sb)) var gr = /"gateReason":"([^"]*)"/.exec(r.text);
-    throw new Error("vidsrc player " + r.status + ": no apiToken (gated" + (gr ? ": " + gr[1] : "") + ")");
+    if (!tok || !(api || sb)) {
+      var gr = /"gateReason":"([^"]*)"/.exec(r.text);
+      throw new Error("vidsrc player " + r.status + ": no apiToken (gated" + (gr ? ": " + gr[1] : "") + ")");
+    }
     var url = api ? unescapeJsonUrl(api[1]) : unescapeJsonUrl(sb[1]) + "&season=" + ctx.season + "&episode=" + ctx.episode + "&stream_urls";
     url += (url.indexOf("?") > -1 ? "&" : "?") + "api_token=" + encodeURIComponent(tok[1]);
     return getJson(url, { "Referer": base + "/", "Origin": base }, 6000, "vidsrc api");
