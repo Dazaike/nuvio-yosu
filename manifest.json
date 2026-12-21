@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -527,6 +527,52 @@
         "m3u8"
       ],
       "logo": "https://www.google.com/s2/favicons?domain=thugtv.cc&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
+    },
+    {
+      "id": "reelby",
+      "name": "Reelby",
+      "description": "reelby.st streams (needs setup)",
+      "version": "1.1.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/reelby.js",
+      "enabled": true,
+      "formats": [
+        "m3u8",
+        "mkv",
+        "mp4"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=reelby.st&sz=128",
+      "contentLanguage": [
+        "en"
+      ],
+      "hasSettings": true
+    },
+    {
+      "id": "koddo",
+      "name": "Koddo",
+      "description": "koddo.to streams (needs setup)",
+      "version": "1.0.0",
+      "author": "Nuvio Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/koddo.js",
+      "enabled": true,
+      "formats": [
+        "m3u8",
+        "mkv",
+        "mp4"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=koddo.to&sz=128",
       "contentLanguage": [
         "en"
       ],
