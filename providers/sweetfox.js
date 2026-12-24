@@ -1,8 +1,8 @@
 // SweetFox (sweetfox.st) provider for Nuvio. Plain ES5 promise chains, no async/await, no Buffer / TextEncoder / crypto / WASM.
 //
-// sweetfox.st is only a front end: its watch page iframes third-party players keyed by TMDB id (VidQueen, VidGold, VidRift,
-// Cinezo, VidCine, VidMario, VidBolt, Vidora, Vidlink, Vidup, VsEmbed). This plugin skips the iframes and calls the JSON APIs
-// those players call, with the headers each host insists on (see README for the chain, the source matrix and the limits).
+// sweetfox.st is only a front end: its watch page iframes third-party players keyed by TMDB id (VidQueen "Direct", then the
+// embeds VidGold, VidRift, Cinezo, VidCine, VidMario, VidBolt, Vidora, Vidlink, Vidup, VsEmbed). This plugin skips the iframes and
+// calls the JSON APIs those players call, with the headers each host insists on (see README for the chain and the limits).
 //
 // Returns "SweetFox - Auto (Best)" first, then every server that answered (the best one is listed again under its own name).
 //
@@ -43,7 +43,7 @@ function readSettings() {
 function onSettings() {
   return [
     { type: 'info', label: 'Nothing is required. SweetFox streams come from VidBolt, Cinezo (PunkFlix 4K) and VidQueen.' },
-    { type: 'select', key: 'audio', label: 'Audio language for MP4 servers', description: 'VidBolt Callisto and a few titles serve one MP4 per language.', defaultValue: 'English',
+    { type: 'select', key: 'audio', label: 'Audio language for MP4 servers', description: 'VidBolt Atlas and a few titles serve one MP4 per language.', defaultValue: 'English',
       options: [
         { label: 'English', value: 'English' }, { label: 'Hindi', value: 'Hindi' }, { label: 'French', value: 'French' },
         { label: 'Spanish', value: 'Spanish' }, { label: 'Portuguese', value: 'Portuguese' }, { label: 'Arabic', value: 'Arabic' }, { label: 'Russian', value: 'Russian' }
@@ -82,6 +82,11 @@ function heightOfResolution(res) {
   var byW = w >= 3000 ? 2160 : w >= 1800 ? 1080 : w >= 1200 ? 720 : w >= 700 ? 480 : 360; // scope titles are wide, not tall
   return Math.max(byW, h >= 2000 ? 2160 : 0);
 }
+function heightOfMaster(text) {
+  var h = 0, re = /RESOLUTION=(\d+x\d+)/g, m;
+  while ((m = re.exec(text || ''))) h = Math.max(h, heightOfResolution(m[1]));
+  return h;
+}
 function stripQuery(u) { var i = String(u).indexOf('?'); return i < 0 ? String(u) : String(u).slice(0, i); }
 
 // Resolves a playlist URI against its playlist URL without the runtime's URL class (its relative resolution is naive).
@@ -118,7 +123,7 @@ function isRelativeFirstUri(text) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// probe: a server that lists a stream can still serve 403 for the segments of one title (seen on VidBolt Orion and Luna). The first
+// probe: a server that lists a stream can still serve 403 for the segments of one title (seen on VidBolt Dracula and Orion). The first
 // segment (or the first bytes of an MP4) is requested with the headers the stream carries; a server that fails is dropped.
 // ---------------------------------------------------------------------------------------------------------------------------
 function getBytes(url, headers) {
@@ -170,7 +175,7 @@ function probe(c) {
   return p.catch(function (e) { return done(false, String(e && e.message || e)); });
 }
 
-var SERVER_ORDER = ['PunkFlix', 'VidBolt Orion', 'VidBolt Dracula', 'VidQueen Bloodstone', 'VidQueen Amethyst', 'VidBolt Luna', 'VidBolt Vega', 'VidBolt Callisto', 'VidQueen Nightshade'];
+var SERVER_ORDER = ['PunkFlix', 'VidBolt Orion', 'VidBolt Stray', 'VidBolt Dracula', 'VidQueen Obsidian', 'VidBolt Vega', 'VidBolt Atlas', 'VidBolt Comet', 'VidQueen Nightshade'];
 function score(c) {
   var i = SERVER_ORDER.indexOf(c.server); if (i < 0) i = SERVER_ORDER.length;
   var h = c.height || 720;
@@ -193,38 +198,72 @@ function punkflix(ctx) {
   });
 }
 
-// VidBolt: GET /api/resolve?type=..&id=..&prefer=<server>. A server answers either HLS (one master) or one MP4 per language.
+// VidBolt: the watch page carries a per-title token (window.__vbTok) that GET /api/resolve?type=..&id=..&only=<server> wants in
+// x-vb-token (403 without it). A server answers either HLS (master playlists) or one MP4 per language.
+function vidboltPage(ctx) {
+  if (ctx.vbPage) return ctx.vbPage;
+  var path = ctx.isTv ? 'tv/' + ctx.id + '/' + ctx.season + '/' + ctx.episode : 'movie/' + ctx.id;
+  ctx.vbPage = fetch(VB_BASE + '/' + path, { headers: { 'User-Agent': UA, 'Accept': 'text/html', 'Sec-Fetch-Dest': 'iframe' } }).then(function (r) {
+    if (r.ok) return r.text();
+    log('HTTP', r.status, 'vidbolt page');
+    return '';
+  }).catch(function (e) { log('fetch failed vidbolt page', String(e && e.message || e)); return ''; }).then(function (html) {
+    var tok = /__vbTok\s*=\s*"([^"]+)"/.exec(html);
+    return tok ? { path: path, token: tok[1] } : null;
+  });
+  return ctx.vbPage;
+}
+
 function vidbolt(ctx, server) {
-  var q = 'type=' + (ctx.isTv ? 'tv' : 'movie') + '&id=' + ctx.id + (ctx.isTv ? '&season=' + ctx.season + '&episode=' + ctx.episode : '') + '&prefer=' + server;
+  var q = 'type=' + (ctx.isTv ? 'tv' : 'movie') + '&id=' + ctx.id + (ctx.isTv ? '&season=' + ctx.season + '&episode=' + ctx.episode : '') + '&only=' + server;
   var label = 'VidBolt ' + server.charAt(0).toUpperCase() + server.slice(1);
-  return getJson(VB_BASE + '/api/resolve?' + q, { 'User-Agent': UA, 'Referer': VB_BASE + '/', 'Accept': '*/*' }).then(function (j) {
+  return vidboltPage(ctx).then(function (page) {
+    if (!page) return null;
+    return getJson(VB_BASE + '/api/resolve?' + q, { 'User-Agent': UA, 'Accept': '*/*', 'Referer': VB_BASE + '/' + page.path, 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin', 'x-vb-token': page.token });
+  }).then(function (j) {
     var st = j && j.stream;
-    if (!st || !st.sources || !st.sources.length) return { cands: [], subs: [], empty: !!(j && j.stream === null) };
+    if (!st || st.server !== server || !st.sources || !st.sources.length) return { cands: [], subs: [] };
+    // Orion answers 404 without a vidbolt Referer; Comet's hosts time out or 404 with one.
+    var hlsHeaders = server === 'comet' ? { 'User-Agent': UA } : { 'User-Agent': UA, 'Referer': VB_BASE + '/', 'Origin': VB_BASE };
     var hls = [], mp4 = [];
     st.sources.forEach(function (s) {
       if (!s || !s.url) return;
-      var c = { server: label, url: s.url, kind: s.kind === 'mp4' ? 'mp4' : 'hls', height: heightOfLabel(s.quality), hevc: !!s.hevc, language: s.language || null, headers: { 'User-Agent': UA }, masterText: s.master || null, embeddedSubs: !!(s.master && /TYPE=SUBTITLES/.test(s.master)) };
-      (c.kind === 'hls' ? hls : mp4).push(c);
+      var isMp4 = s.kind === 'mp4';
+      var c = { server: label, url: s.url, kind: isMp4 ? 'mp4' : 'hls', height: heightOfLabel(s.quality) || heightOfMaster(s.master), hevc: !!s.hevc, language: s.language || null, headers: isMp4 ? {} : hlsHeaders, masterText: s.master || null, embeddedSubs: !!(s.master && /TYPE=SUBTITLES/.test(s.master)) };
+      (isMp4 ? mp4 : hls).push(c);
     });
-    var out = [];
+    var out = [], want = ctx.settings.audio.toLowerCase();
+    var usable = function (c) { return !c.hevc || ctx.settings.hevc; };
     var best = function (list) { var b = null; list.forEach(function (c) { if (!b || c.height > b.height) b = c; }); return b; };
-    if (hls.length) { var okHls = hls.filter(function (c) { return !c.hevc || ctx.settings.hevc; }); var h = best(okHls); if (h) out.push(h); }
+    if (hls.length) {
+      var okHls = hls.filter(usable);
+      var spoken = okHls.filter(function (c) { return !c.language || c.language.toLowerCase().indexOf(want) >= 0; });
+      if (spoken.length) okHls = spoken;
+      var h = best(okHls);
+      if (h) {
+        out.push(h);
+        // Orion's 4K master lists no audio tracks; its adaptive 1080p master (inline) carries all of them, so both are listed.
+        var adaptive = !h.masterText && best(okHls.filter(function (c) { return c.masterText; }));
+        if (adaptive) out.push(adaptive);
+      }
+    }
     if (!out.length && mp4.length) {
-      var want = ctx.settings.audio.toLowerCase();
-      var inLang = mp4.filter(function (c) { return c.language && c.language.toLowerCase().indexOf(want) === 0 && (!c.hevc || ctx.settings.hevc); });
+      var inLang = mp4.filter(function (c) { return c.language && c.language.toLowerCase().indexOf(want) === 0 && usable(c); });
       var plain = inLang.filter(function (c) { return !c.hevc; });
       var m = best(plain.length ? plain : inLang);
-      if (m) { m.headers = {}; out.push(m); }
+      if (m) out.push(m);
     }
     var subs = [];
-    (st.subtitles || []).forEach(function (s) { if (s && s.url && (s.lang === 'en' || s.label === 'en')) subs.push({ url: s.url, lang: 'en', label: 'English' }); });
-    return { cands: out, subs: subs, empty: false };
+    (st.subtitles || []).forEach(function (s) { if (s && s.url && /^en/i.test(s.lang || s.label || '')) subs.push({ url: s.url, lang: 'en', label: 'English' }); });
+    return { cands: out, subs: subs };
   });
 }
 
 // VidQueen / VidGold / VidMario share one API (g.vidgold.vip, q.vidgold.vip). It answers only to a browser-like request:
-// Sec-Fetch-* and Accept-Language present, and a non-Windows UA.
-var VQ_SERVERS = { s1: 'Bloodstone', s7: 'Amethyst', s6: 'Nightshade' };
+// Sec-Fetch-* and Accept-Language present, and a non-Windows UA. Bloodstone (s1) is left out: its URL is a decoy for anything but
+// the site's own player (playlists on a dead or 403 domain, a placeholder MP4 without a Referer). The other keys in the player's
+// menu (Darkmatter, Garnet, Ruby, Jet) answer no source without the player's Turnstile pass.
+var VQ_SERVERS = { s4: 'Obsidian', s6: 'Nightshade' };
 function vidqueen(ctx, key) {
   var url = VQ_API + (ctx.isTv ? '/tv?id=' + ctx.id + '&season=' + ctx.season + '&episode=' + ctx.episode : '/movie?id=' + ctx.id) + '&mode=json&sources=' + key;
   var hdr = { 'User-Agent': UA, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty', 'Origin': VQ_ORIGIN, 'Referer': VQ_ORIGIN + '/' };
@@ -233,7 +272,9 @@ function vidqueen(ctx, key) {
     if (!s || !s.url) return [];
     var name = s.label || VQ_SERVERS[key];
     var png = key === 's6';
-    return [{ server: 'VidQueen ' + name, url: s.url, kind: 'hls', height: 0, hevc: false, png: png, language: null, masterText: s.manifest || null,
+    var h = +s.h || 0; // only Obsidian states a height; an 800 line picture there is 1920 wide
+    // no inline manifest: the probe has to fetch the URL the player will get
+    return [{ server: 'VidQueen ' + name, url: s.url, kind: 'hls', height: h >= 800 && h < 1080 ? 1080 : h, hevc: false, png: png, language: null, masterText: null,
       headers: { 'User-Agent': UA, 'Origin': VQ_ORIGIN, 'Referer': VQ_ORIGIN + '/' }, embeddedSubs: false }];
   });
 }
@@ -293,15 +334,15 @@ function resolve(ctx) {
   // 1. the two cheapest answers decide whether the title exists on the PunkFlix / VidBolt side at all
   return punkflix(ctx).then(add).then(function () { return vidbolt(ctx, 'orion'); }).then(addVb)
     .then(function () {
-      // 2. a title unknown to both: two VidQueen probes, then stop (garbage ids and unreleased episodes return [] fast)
+      // 2. a title unknown to both: one VidQueen probe, then stop (garbage ids and unreleased episodes return [] fast)
       if (cands.length) return null;
-      return vq('s1').then(function () { return cands.length ? null : vq('s7'); });
+      return vq('s4');
     })
     .then(function () {
       if (!cands.length) return null;
       var chain = Promise.resolve();
-      ['dracula', 'luna', 'vega', 'callisto'].forEach(function (sv) { chain = chain.then(function () { return vidbolt(ctx, sv).then(addVb); }); });
-      ['s1', 's7'].concat(ctx.settings.pngServers ? ['s6'] : []).forEach(function (k) { chain = chain.then(function () { return vq(k); }); });
+      ['dracula', 'stray', 'vega', 'atlas', 'comet'].forEach(function (sv) { chain = chain.then(function () { return vidbolt(ctx, sv).then(addVb); }); });
+      ['s4'].concat(ctx.settings.pngServers ? ['s6'] : []).forEach(function (k) { chain = chain.then(function () { return vq(k); }); });
       return chain;
     })
     .then(function () {

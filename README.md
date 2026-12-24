@@ -28,11 +28,11 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
 | PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
-| Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno; extra (off): Seattle, Chicago, Atlanta, Oakland, Vegas; dubs (off): Munich, Paris |
-| SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Dracula, Vega, Callisto HEVC, Luna), VidQueen (Bloodstone, Amethyst, Nightshade (off)) |
+| Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno, Nashville; extra (off): Seattle, Chicago, Oakland, Vegas; dubs (off): Munich, Paris, Delhi |
+| SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Stray, Vega, Atlas, Comet, Dracula), VidQueen (Obsidian, Nightshade (off)) |
 | AniCine | anicine.live | none | Vidbolt (Orion, Callisto), VaPlayer, Vidrift, Vidstuck (Ursa), Zxcstream (Alatreon), Vumeto (Astra); anime: Zoko, Megaplay, TryEmbed, AnimeTVPlus; slow hosts (off): Vumeto Flux (exp), Filmu (exp); other audio (off): Mikaza |
 | SnugTV | snugtv.one | none | Zephyr, Orbit, Edge, Ember, Comet, Flux, Citadel, Prism (HEVC), Nimbus (last resort) |
-| Ghostflix | ghostflix.st | none | Orion, Stray, Dracula, Vega, Callisto (HEVC), Luna (off), Quantum (exp, off) |
+| Ghostflix | ghostflix.st | none | Orion, Stray, Dracula, Vega, Atlas, Comet, Quantum (exp, off) |
 | CineLite | cinelite.st | **token** (24 h, tied to the User-Agent): set "Token server" to your yosu-box `/cinelite/clearance` (it mints one in Chrome and renews it), or paste the clearance and User-Agent | Oscar Vault, Neb, Cinemate, VM, Castle, ThugTV (1080p HLS and MP4, up to 120 requests a minute) |
 | Cuebox | cuebox.tv | none | Vidrock (Atlas, Nova, Lyra, Elara, Vega), VidSrc (gated per IP when over its cap) |
 | Cinejoy | cinejoy.pk | none | Light (up to 2160p), Nebula (1080p); Polaris (off). Signs requests with a ported wasm; if every title starts failing, run `npm install` then `node build.js --refresh` in `tools/cinejoy`, then `node build.js` in the repo root |

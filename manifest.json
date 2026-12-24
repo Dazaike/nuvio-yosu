@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -306,7 +306,7 @@
       "id": "plyx",
       "name": "Plyx",
       "description": "plyx.cc streams",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "author": "local",
       "supportedTypes": [
         "movie",
@@ -326,7 +326,7 @@
       "id": "sweetfox",
       "name": "SweetFox",
       "description": "sweetfox.st streams",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "author": "local",
       "supportedTypes": [
         "movie",
@@ -387,8 +387,8 @@
     {
       "id": "ghostflix",
       "name": "Ghostflix",
-      "description": "Movies and TV via ghostflix.st (Bolt servers: Orion, Stray, Dracula, Vega, Callisto), HLS up to 2160p, multi-audio",
-      "version": "1.0.2",
+      "description": "Movies and TV via ghostflix.st (Bolt servers: Orion, Stray, Dracula, Vega, Atlas, Comet), HLS up to 2160p, multi-audio",
+      "version": "1.0.3",
       "author": "local",
       "supportedTypes": [
         "movie",

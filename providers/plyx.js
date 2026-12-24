@@ -22,20 +22,23 @@ var STREAM_HEADERS = { 'Referer': VIDY_REFERER };
 var CACHE_MS = 5 * 60 * 1000;
 var SEED_MS = 25 * 1000; // the API says 30 s
 
-// Servers tested from Node (see README). core: always on, answers in about 0.15 to 5 s and its segments download fast.
+// Servers tested from Node. core: always on, answers in about 0.15 to 5 s and its segments download fast.
 // extra: opt-in; slow (5 to 16 s) or less reliable (Chicago's segments took up to 12 s; Seattle's TV segments answered 400 for every show
-// tried, so it is movie-only). dub: other audio, opt-in. Portland is left out: its segments answered 503 for 3 of 4 titles.
+// tried, so it is movie-only). dub: other audio, opt-in. Left out: Portland (500/503), Cancun (0 sources or 500), Austin (same Hindi CDN as
+// Delhi), Berlin (German MP4 only); Atlanta and Dallas are still in vidy.st's menu but their routes answer 404.
 var SERVERS = [
   { id: 'miami', name: 'Miami', tier: 'core', note: 'HLS up to 2160p' },
   { id: 'boise', name: 'Boise', tier: 'core', note: 'HLS up to 2160p' },
   { id: 'phoenix', name: 'Phoenix', tier: 'core', note: 'HLS' },
   { id: 'reno', name: 'Reno', tier: 'core', note: 'HLS' },
+  { id: 'nashville', name: 'Nashville', tier: 'core', note: 'HLS' },
   { id: 'seattle', name: 'Seattle', tier: 'extra', note: 'HLS', movieOnly: true },
   { id: 'chicago', name: 'Chicago', tier: 'extra', note: 'HLS' },
   { id: 'oakland', name: 'Oakland', tier: 'extra', note: 'HLS' },
-  { id: 'vegas', name: 'Vegas', tier: 'extra', note: 'HLS (Vidmoly)' },
+  { id: 'vegas', name: 'Vegas', tier: 'extra', note: 'HLS' },
   { id: 'munich', name: 'Munich', tier: 'dub', note: 'German audio, HLS' },
-  { id: 'paris', name: 'Paris', tier: 'dub', note: 'French audio, HLS' }
+  { id: 'paris', name: 'Paris', tier: 'dub', note: 'French audio, HLS' },
+  { id: 'delhi', name: 'Delhi', tier: 'dub', note: 'Hindi audio, HLS' }
 ];
 var PRIMARY = ['miami', 'boise']; // multi-quality masters, preferred for "Auto (Best)"
 
@@ -251,6 +254,7 @@ function buildStreams(results, meta, ctx, subtitles) {
     }
   }
   if (!auto) return [];
+  // tail.js never lists the "Auto (Best)" row, so its URL is not marked as seen: the server it came from lists it under its own name.
   streams.push({
     name: 'Plyx Auto (Best)',
     title: base + '\n' + auto.server.name + ' - adaptive, best quality first',
@@ -259,25 +263,27 @@ function buildStreams(results, meta, ctx, subtitles) {
     headers: STREAM_HEADERS,
     subtitles: subtitles
   });
-  seen[auto.url] = 1;
 
   // Individual servers; the first multi-quality server also lists its fixed resolutions so quality filters can pick one.
   var variantsDone = false;
   results.forEach(function (x) {
     var d = x.data, srcs = (d.sources || []).filter(function (s) { return s.url; });
     if (d.playlist) {
-      add('Plyx ' + x.server.name, x.server, d.playlist, 'Auto', x.server.note + ', adaptive'); // quality of an adaptive master is read from its variants (tail.js)
+      // The first server with fixed resolutions lists those (its master would only repeat the highest one), the others their master.
       if (!variantsDone && srcs.length > 1) {
         variantsDone = true;
         srcs.slice().sort(function (a, b) { return qNum(b.quality) - qNum(a.quality); }).forEach(function (s) {
           add('Plyx ' + x.server.name + ' ' + qLabel(qNum(s.quality)), x.server, s.url, qLabel(qNum(s.quality)), qLabel(qNum(s.quality)) + ' only');
         });
+      } else {
+        add('Plyx ' + x.server.name, x.server, d.playlist, 'Auto', x.server.note + ', adaptive'); // quality of an adaptive master is read from its variants (tail.js)
       }
       return;
     }
     srcs.forEach(function (s) {
       var n = qNum(s.quality);
-      add('Plyx ' + x.server.name, x.server, s.url, qLabel(n), x.server.note);
+      var lang = /^(english|hindi)$/i.test(s.quality) ? ' ' + s.quality : ''; // Delhi labels its sources by audio language
+      add('Plyx ' + x.server.name + lang, x.server, s.url, qLabel(n), x.server.note);
     });
   });
   return streams;
@@ -345,9 +351,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
 function onSettings() {
   return [
-    { type: 'info', label: 'Plyx streams come from the Watchlane (vidy.st) servers. Miami and Boise carry up to 2160p; Phoenix and Reno are backups.' },
-    { type: 'toggle', key: 'include_extra', label: 'Include extra servers', description: 'Seattle (movies only), Chicago, Atlanta, Oakland, Vegas. Slower (up to 15 s) or less reliable; the stream list appears later.', defaultValue: false },
-    { type: 'toggle', key: 'include_dubs', label: 'Include dubbed servers', description: 'Munich (German) and Paris (French) audio.', defaultValue: false }
+    { type: 'info', label: 'Plyx streams come from the Watchlane (vidy.st) servers. Miami and Boise carry up to 2160p; Phoenix, Reno and Nashville are backups.' },
+    { type: 'toggle', key: 'include_extra', label: 'Include extra servers', description: 'Seattle (movies only), Chicago, Oakland, Vegas. Slower (up to 15 s) or less reliable; the stream list appears later.', defaultValue: false },
+    { type: 'toggle', key: 'include_dubs', label: 'Include dubbed servers', description: 'Munich (German), Paris (French) and Delhi (Hindi) audio.', defaultValue: false }
   ];
 }
 

@@ -1,7 +1,7 @@
 // Ghostflix (ghostflix.st) provider for Nuvio. Plain ES5 + promise chains: no async/await, Buffer, TextEncoder, crypto, WebAssembly.
 //
 // ghostflix.st is an aggregator front end. Its default "Direct" mode is an iframe on vidbolt.st, which resolves a TMDB id to
-// 7 servers (Orion, Callisto, Luna, Quantum, Vega, Dracula, Stray). This plugin talks to the same two vidbolt.st endpoints
+// 7 servers (Orion, Atlas, Comet, Quantum, Vega, Dracula, Stray). This plugin talks to the same two vidbolt.st endpoints
 // the iframe uses:
 //   1. GET  https://vidbolt.st/movie/<tmdb>  (TV: /tv/<tmdb>/<season>/<episode>)  -> page with a per-title token (window.__vbTok)
 //   2. GET  https://vidbolt.st/api/resolve?type=..&id=..[&season=..&episode=..][&only=<server>]  header x-vb-token
@@ -12,15 +12,16 @@
 
 var BASE = 'https://vidbolt.st';
 var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-// Headers every stream needs: the proxy hosts (*.vidbolt.xyz) are behind a Cloudflare bot rule that wants a browser User-Agent,
-// and Orion's origin (img.rousav.tech) answers 403 on every nested playlist unless the request carries a vidbolt Referer.
+// Headers the streams need: the proxy hosts (*.vidbolt.xyz) are behind a Cloudflare bot rule that wants a browser User-Agent,
+// and Orion (api.vidbolt.cymru) answers 404 unless the request carries a vidbolt Referer.
 var STREAM_HEADERS = { 'User-Agent': UA, 'Referer': BASE + '/', 'Origin': BASE };
+// Atlas' MP4 host answers 429 to a vidbolt Referer and Comet's hosts time out or 404 with one.
+var NO_REFERER = { atlas: 1, comet: 1 };
 
-var SERVERS = ['orion', 'stray', 'dracula', 'vega', 'luna', 'callisto', 'quantum'];   // request order = importance
-var LABEL = { orion: 'Orion', callisto: 'Callisto', luna: 'Luna', quantum: 'Quantum', vega: 'Vega', dracula: 'Dracula', stray: 'Stray' };
-// Added to the pick score (see pickScore). Measured with node test/node-test.js, see README.
-var BONUS = { orion: 60, stray: 0, dracula: -30, vega: -10, luna: -50, callisto: 0, quantum: -400 };
-var HEVC_PENALTY = 400;
+var SERVERS = ['orion', 'stray', 'dracula', 'vega', 'atlas', 'comet', 'quantum'];   // request order = importance
+var LABEL = { orion: 'Orion', atlas: 'Atlas', comet: 'Comet', quantum: 'Quantum', vega: 'Vega', dracula: 'Dracula', stray: 'Stray' };
+// Added to the pick score (see pickScore).
+var BONUS = { orion: 60, stray: 0, dracula: -30, vega: -10, atlas: -20, comet: -50, quantum: -400 };
 
 var BUDGET_MS = 13000;     // no new request after this much time
 var CACHE_MS = 5 * 60 * 1000;
@@ -80,21 +81,45 @@ function readMaster(text) {
 function describe(server, src) {
   var info = src.kind === 'hls' ? readMaster(src.master) : { quality: '', audios: [], subs: false };
   var q = /^\d+p$/i.test(src.quality || '') ? src.quality : (/4k/i.test(src.quality || '') ? '2160p' : (info.quality || ''));
-  return { server: server, url: src.url, kind: src.kind, quality: q, height: heightOf(q), hevc: !!src.hevc, language: src.language || '', audios: info.audios, subsInMaster: info.subs };
+  return { server: server, url: src.url, kind: src.kind, quality: q, height: heightOf(q), language: src.language || '', audios: info.audios, subsInMaster: info.subs };
 }
 
-function pickScore(c) { return Math.min(c.height || 480, 1080) + (c.kind === 'hls' ? 20 : 0) + (BONUS[c.server] || 0) - (c.hevc ? HEVC_PENALTY : 0) - (c.dub ? 2000 : 0); }
+function pickScore(c) { return Math.min(c.height || 480, 1080) + (c.kind === 'hls' ? 20 : 0) + (BONUS[c.server] || 0) - (c.dub ? 2000 : 0); }
+
+function headersFor(c) { return NO_REFERER[c.server] ? { 'User-Agent': UA } : STREAM_HEADERS; }
 
 function toStream(c, name, subs) {
   var bits = [];
   bits.push(c.quality || 'Auto');
   bits.push(c.kind === 'hls' ? 'HLS' : String(c.kind || '').toUpperCase());
-  if (c.hevc) bits.push('HEVC');
   if (c.audios.length > 1) bits.push(c.audios.length + ' audio');
   else if (c.language) bits.push(c.language);
-  var s = { name: name || ('Ghostflix - ' + (LABEL[c.server] || c.server) + (c.showLang && c.language ? ' ' + c.language : '') + (c.multi ? ' ' + c.quality : '')), title: bits.join(' · '), url: c.url, quality: c.quality || 'Auto', headers: STREAM_HEADERS };
+  var s = { name: name || ('Ghostflix - ' + (LABEL[c.server] || c.server) + (c.showLang && c.language ? ' ' + c.language : '') + (c.multi ? ' ' + c.quality : '')), title: bits.join(' · '), url: c.url, quality: c.quality || 'Auto', headers: headersFor(c) };
   if (subs && subs.length) s.subtitles = subs;
   return s;
+}
+
+function absUrl(base, rel) {
+  if (/^https?:\/\//i.test(rel)) return rel;
+  if (rel.charAt(0) === '/') return /^https?:\/\/[^\/?#]+/i.exec(base)[0] + rel;
+  return base.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') + rel;
+}
+
+// Dracula can serve its playlists while the proxy's upstream refuses every segment ({"error":"upstream refused"}), so its first
+// segment is requested before the server is listed.
+function playable(c) {
+  var headers = headersFor(c);
+  function text(url) { return fetch(url, { headers: headers }).then(function (r) { return r.ok ? r.text() : ''; }); }
+  return text(c.url).then(function (master) {
+    var v = /#EXT-X-STREAM-INF[^\n]*\n([^#\r\n]+)/.exec(master);
+    if (!v) return false;
+    var variant = absUrl(c.url, v[1].trim());
+    return text(variant).then(function (list) {
+      var seg = /^[^#\r\n].*$/m.exec(list);
+      if (!seg) return false;
+      return fetch(absUrl(variant, seg[0].trim()), { headers: { 'User-Agent': UA, 'Referer': BASE + '/', 'Origin': BASE, 'Range': 'bytes=0-1' } }).then(function (r) { return r.ok; });
+    });
+  }).catch(function () { return false; });
 }
 
 function pickSubtitles(streams) {
@@ -121,8 +146,8 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   var path = isTv ? 'tv/' + id + '/' + s + '/' + e : 'movie/' + id;
   var query = 'type=' + (isTv ? 'tv' : 'movie') + '&id=' + id + (isTv ? '&season=' + s + '&episode=' + e : '');
   var cfg = settings();
-  var wantHevc = flag(cfg.hevc, true), wantQuantum = flag(cfg.quantum, false), wantLuna = flag(cfg.luna, false), showAll = flag(cfg.show_all, true), wantSubs = flag(cfg.subtitles, true);
-  function skipped(srv) { return (srv === 'callisto' && !wantHevc) || (srv === 'quantum' && !wantQuantum) || (srv === 'luna' && !wantLuna); }
+  var wantQuantum = flag(cfg.quantum, false), showAll = flag(cfg.show_all, true), wantSubs = flag(cfg.subtitles, true);
+  function skipped(srv) { return srv === 'quantum' && !wantQuantum; }
   var cands = [], rawSubs = [], got = {}, stop = false;
   log('getStreams', id, mediaType, isTv ? s + 'x' + e : '');
 
@@ -172,7 +197,14 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
           });
         });
       });
-      return chain.then(function () { return cands; });
+      return chain.then(function () {
+        var keep = [], probes = Promise.resolve();
+        cands.forEach(function (c) {
+          probes = probes.then(function () { return c.server !== 'dracula' || Date.now() - T0 > BUDGET_MS ? true : playable(c); })
+            .then(function (ok) { if (ok) keep.push(c); else log('dracula dropped: segment refused'); });
+        });
+        return probes.then(function () { return keep; });
+      });
     });
   }).then(function (list) {
     if (!list || !list.length) return [];
@@ -180,8 +212,9 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
     var sorted = list.slice().sort(function (a, b) { return pickScore(b) - pickScore(a) || b.height - a.height; });
     var best = sorted[0];
     log('best', best.server, best.quality, 'servers', Object.keys(got).join(','), 'subs', subs.length);
+    if (!showAll) return [toStream(best, null, subs)];
     var out = [toStream(best, 'Ghostflix - Auto (Best)', subs)];
-    if (showAll) sorted.forEach(function (c) { out.push(toStream(c, null, subs)); });
+    sorted.forEach(function (c) { out.push(toStream(c, null, subs)); });
     return out;
   }).catch(function (err) { log('FATAL', String(err && err.message || err)); return []; });
 }
@@ -199,12 +232,10 @@ function getStreams(tmdbId, mediaType, season, episode) {
 function onSettings() {
   return [
     { type: 'header', label: 'Servers' },
-    { type: 'toggle', key: 'show_all', label: 'List every server', description: 'After "Auto (Best)", list each server and quality as its own entry.', defaultValue: true },
-    { type: 'toggle', key: 'hevc', label: 'Include Callisto (HEVC MP4)', description: 'Direct MP4 files in H.265. Needs a device with HEVC decoding.', defaultValue: true },
+    { type: 'toggle', key: 'show_all', label: 'List every server', description: 'List each server and quality as its own entry. Off: only the best one.', defaultValue: true },
     { type: 'toggle', key: 'quantum', label: 'Include Quantum (experimental)', description: 'HLS whose segments are MPEG-TS bytes behind a fake PNG header. ffmpeg reads them as PNG images; not verified on ExoPlayer.', defaultValue: false },
-    { type: 'toggle', key: 'luna', label: 'Include Luna (some titles only)', description: 'AES-128 HLS, 720p. On many titles its video chunks are on a CDN that answers 403 to requests that did not start the playlist, so it is off by default.', defaultValue: false },
-    { type: 'toggle', key: 'subtitles', label: 'Attach English subtitles', description: 'Only titles where a server lists external subtitle files (Vega). Other servers carry subtitle tracks inside the stream.', defaultValue: true },
-    { type: 'info', label: 'Links last about 20 minutes (Orion about 24 hours). Dracula starts on its Hindi audio track on titles that have one; change the audio track in the player.' }
+    { type: 'toggle', key: 'subtitles', label: 'Attach English subtitles', description: 'Only titles where a server lists external subtitle files (Vega, Atlas). Other servers carry subtitle tracks inside the stream.', defaultValue: true },
+    { type: 'info', label: 'Links are short-lived (minutes). Dracula starts on its Hindi audio track on titles that have one; change the audio track in the player.' }
   ];
 }
 
