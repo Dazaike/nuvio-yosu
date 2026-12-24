@@ -205,7 +205,7 @@
       "id": "cno",
       "name": "Cno",
       "description": "cno.to streams",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "author": "local",
       "supportedTypes": [
         "movie",
@@ -388,7 +388,7 @@
       "id": "snugtv",
       "name": "SnugTV",
       "description": "Movies, TV and anime via snugtv.one (vidly.pro player), Auto (Best) up to 4K plus individual servers",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "author": "local",
       "supportedTypes": [
         "movie",

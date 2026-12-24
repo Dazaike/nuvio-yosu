@@ -6,11 +6,11 @@
 //   anime (library)     ->  GET /screen-api/tv/<tmdb>/episode/<s>/<e>?site=dexter   (gives the AniList id + episode number)
 //                           GET /anime/<anilistId>   (301 -> /anime/<slug>-<id>, which tells the folder name)
 //                           GET /hls/<id>-<slug>/E<nnnn>/master.m3u8   (multi-audio, multi-subtitle HLS)
-// No cookie is needed for any of it (tested). The /hls/ host path is the one place with a Cloudflare rule: it answers 403 to a
-// User-Agent that has neither "Chrome" nor "Safari" in it, so every request and every returned stream carries a Chrome User-Agent.
+// No cookie is needed for any of it (tested). The site answers 403 to a Chrome User-Agent that comes without sec-ch-ua, and /hls/
+// answers 403 to one with neither "Chrome" nor "Safari" in it, so every request and every returned stream carries a Safari one.
 
 var SITE = 'https://beta.cno.to';
-var CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+var SAFARI_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15';
 var REQUEST_TIMEOUT_MS = 8000;
 var SUBTITLE_TIMEOUT_MS = 4000;   // the site fetches a subtitle file on first request and that can take 10-20 s: never hold the streams for it
 var CACHE_MS = 5 * 60 * 1000;
@@ -31,7 +31,7 @@ function settings() {
 function siteHeaders() {
   var s = settings();
   var h = {
-    'User-Agent': (typeof s.user_agent === 'string' && s.user_agent) ? s.user_agent : CHROME_UA,
+    'User-Agent': (typeof s.user_agent === 'string' && s.user_agent) ? s.user_agent : SAFARI_UA,
     'Accept': '*/*',
     'Referer': SITE + '/',
     'Origin': SITE,

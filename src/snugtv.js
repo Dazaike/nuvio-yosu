@@ -5,6 +5,7 @@
 //   The vidly.pro page is server-rendered Next.js. Its RSC payload carries  { sealed, token, meta }:
 //     sealed = "v1.<base64url>"  a JSON blob XOR-ed with a keyed stream cipher (key constant lives in the player bundle, see unseal()).
 //              It holds { provider, servers[], streams[], failed[] }: the server list and the streams of the FIRST server that works.
+//              It can be null: the same blob then comes from /api/sources with an empty provider.
 //     token  = per-title ticket for the API
 //     meta   = null when TMDB does not know the title/episode (the servers then happily return unrelated videos, so this is the existence check)
 //   Other servers:  GET https://vidly.pro/api/sources?kind=<movie|tv>&provider=<id>&t=<token>&tmdb=<id>[&s=<season>&e=<episode>]
@@ -231,8 +232,9 @@ function loadPage(kind, tmdb, season, episode) {
     var token = escapedProp(html, 'token');
     var sealed = readSealed(html);
     if (meta === null) return { missing: true };
-    if (!token || !sealed) throw new Error('page without sealed payload/token');
-    return { token: token, data: unseal(sealed), title: meta && meta.title, year: meta && meta.year };
+    if (!token) throw new Error('page without token');
+    return (sealed ? Promise.resolve(unseal(sealed)) : loadServer(kind, tmdb, season, episode, token, ''))
+      .then(function (data) { return { token: token, data: data, title: meta && meta.title, year: meta && meta.year }; });
   });
 }
 
