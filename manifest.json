@@ -535,15 +535,15 @@
     {
       "id": "reelby",
       "name": "Reelby",
-      "description": "reelby.st streams (needs setup)",
-      "version": "1.1.0",
+      "description": "Disabled for now: reelby.st asks a human to tick a Cloudflare checkbox about every 6 hours, so it cannot stay signed in unattended",
+      "version": "1.1.1",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",
         "tv"
       ],
       "filename": "providers/reelby.js",
-      "enabled": true,
+      "enabled": false,
       "formats": [
         "m3u8",
         "mkv",
