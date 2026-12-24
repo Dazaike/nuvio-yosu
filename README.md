@@ -1,6 +1,6 @@
 # nuvio-yosu
 
-Twenty streaming providers, one Nuvio repository, zero excuses. Each provider is its own entry in `manifest.json` and its own
+Twenty-five streaming providers, one Nuvio repository, zero excuses. Each provider is its own entry in `manifest.json` and its own
 file in `providers/`, so you toggle them individually instead of living with someone else's idea of a "unified experience".
 They run on the playing device, so IP-locked links work. Revolutionary, we know.
 
@@ -27,7 +27,6 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | MoanaTV | moanatv.live | bot-check pass (about 2 h): set "Pass server" to your yosu-box `/moanatv/pass` (it mints one in Chrome and renews it), or paste one from `tools/moanatv-pass.js` | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
 | PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
-| Vivarium | vivarium.st | none | Poseidon, Hemera, Hermes, Nyx, Tyche, Thetis, Crius, Zephyrus, Hyperion, Theia, Calliope |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
 | Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno; extra (off): Seattle, Chicago, Atlanta, Oakland, Vegas; dubs (off): Munich, Paris |
 | SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Dracula, Vega, Callisto HEVC, Luna), VidQueen (Bloodstone, Amethyst, Nightshade (off)) |
@@ -42,7 +41,7 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Reelby (disabled) | reelby.st | **cookie** (about 6 h, tied to the User-Agent, needs a human tick of a visible Cloudflare checkbox): paste the `__Host-vesper-entry` value and User-Agent, or set "Token server" to your yosu-box `/reelby/entry`, which the `reelby-cookie-push` extension (in `nuvio-reelby/tools/`) feeds from your own browser | orion, relax, elara, light, cedar, cedar-s2 (HLS up to 2160p), sable (MKV); anime: hoshi, sora, kumo, akari. Many others are dead or decoys and are filtered out |
 | Koddo | koddo.to | **session** (24 h, tied to the browser's client hints): set "Token server" to your yosu-box `/koddo/session` (it mints one in Chrome, no click), or paste the `sid`, User-Agent and `sec-ch-ua` | Main (1080p), Main 4K (HEVC), Vertex, Larch, Coral, Kelp and a dozen more; the set that works varies per title |
 
-Five providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, PopcornMovies, CineLite, Reelby, Koddo). The other twenty-two just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
+Five providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, PopcornMovies, CineLite, Reelby, Koddo). The other twenty-one just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 Reelby is disabled for now (`"enabled": false` in `manifest.json`): reelby.st asks a human to tick a Cloudflare checkbox about every 6 hours, so it cannot stay signed in unattended. The code stays in the repo.
 
@@ -68,10 +67,6 @@ Nothing is sent anywhere. It is a clipboard button, not a startup.
 - Edit `src/<id>.js`, never `providers/`. `node build.js` writes each `providers/<id>.js` as `src/<id>.js` plus `tail.js`
   (the shared settings code). Commit `providers/` too, because that is what Nuvio fetches.
 - Bump the provider's `version` and the repo `version` in `manifest.json`, or Nuvio will cheerfully keep the old file.
-- Vivarium returns nothing after a site deploy? Its signing constants went stale:
-  `node tools/refresh-vivarium.js && node build.js`, then bump its version. (Signing is a wasm signer plus a small
-  computeProof bytecode VM on the site; the tool solves the Anubis gate, decrypts the build's chunks and re-extracts
-  every constant from the live site.)
 
 ## Self-host (optional)
 

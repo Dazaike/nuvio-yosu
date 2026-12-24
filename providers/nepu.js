@@ -1,8 +1,7 @@
 // Nepu (nepu.is) provider for Nuvio. Promise-based on purpose (no async/await), plain ES5.
 //
 // nepu.is sits behind a Cloudflare managed challenge. Passing it once in a normal browser sets an HttpOnly `cf_clearance` cookie
-// (valid about a year, bound to your public IP and to the browser's User-Agent). This provider replays that cookie + UA, exactly
-// like the Vivarium provider does with its `vg` cookie.
+// (valid about a year, bound to your public IP and to the browser's User-Agent). This provider replays that cookie + UA.
 //
 // ============================================================================================================================
 //  USER CONFIG  --  enter these in the app (Plugins > Nepu > Settings) or edit the two constants below
