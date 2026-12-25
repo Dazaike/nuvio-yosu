@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -27,15 +27,15 @@
     {
       "id": "uhdmovies",
       "name": "UHDMovies",
-      "description": "uhdmovies.pink streams",
-      "version": "1.2.5",
+      "description": "Disabled for now: uhdmovies.forum and its download gate sit behind a Cloudflare check that only a real browser passes, including a human-verification checkbox",
+      "version": "1.2.6",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",
         "tv"
       ],
       "filename": "providers/uhdmovies.js",
-      "enabled": true,
+      "enabled": false,
       "formats": [
         "mkv"
       ],

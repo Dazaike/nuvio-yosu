@@ -15,7 +15,7 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Provider | Site | Setup | Servers |
 |---|---|---|---|
 | 4KHDHub | 4khdhub.click | none | HubCloud 10Gbps, Direct R2, ZipDisk Server, FSL |
-| UHDMovies | uhdmovies.pink | none | Driveseed (Instant, Cloud), VideoSeed |
+| UHDMovies (disabled) | uhdmovies.forum | none | Driveseed (Instant, Cloud), VideoSeed |
 | Vidlink | vidlink.pro | none | HLS and DASH variants by quality |
 | Castle | api.hlowb.com | none | one entry per audio track and quality |
 | MovieBlast | app.cloud-mb.xyz | none | whatever the API names (`server (lang)`) |
@@ -41,9 +41,11 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Reelby (disabled) | reelby.st | **cookie** (about 6 h, tied to the User-Agent, needs a human tick of a visible Cloudflare checkbox): paste the `__Host-vesper-entry` value and User-Agent, or set "Token server" to your yosu-box `/reelby/entry`, which the `reelby-cookie-push` extension (in `tools/reelby-cookie-push/`) feeds from your own browser | orion, relax, elara, light, cedar, cedar-s2 (HLS up to 2160p), sable (MKV); anime: hoshi, sora, kumo, akari. Many others are dead or decoys and are filtered out |
 | Koddo | koddo.to | **session** (24 h, tied to the browser's client hints): set "Token server" to your yosu-box `/koddo/session` (it mints one in Chrome, no click), or paste the `sid`, User-Agent and `sec-ch-ua` | Main (1080p), Main 4K (HEVC), Vertex, Larch, Coral, Kelp and a dozen more; the set that works varies per title |
 
-Five providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, PopcornMovies, CineLite, Reelby, Koddo). The other twenty-one just work. Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
+Five providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, PopcornMovies, CineLite, Reelby, Koddo). The other twenty-one need nothing from you (UHDMovies among them is disabled, see below). Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 Reelby is disabled for now (`"enabled": false` in `manifest.json`): reelby.st asks a human to tick a Cloudflare checkbox about every 6 hours, so it cannot stay signed in unattended. The code stays in the repo.
+
+UHDMovies is disabled for now (`"enabled": false` in `manifest.json`): the site and its download gate sit behind a Cloudflare check that only a real browser passes, including a human-verification checkbox. The code stays in the repo.
 
 ## Settings (gear on each provider)
 
