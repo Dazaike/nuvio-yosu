@@ -68,6 +68,11 @@ Nothing is sent anywhere. It is a clipboard button, not a startup.
   (the shared settings code). Commit `providers/` too, because that is what Nuvio fetches.
 - Bump the provider's `version` and the repo `version` in `manifest.json`, or Nuvio will cheerfully keep the old file.
 
+## Test the servers yourself
+
+`box/` holds a small server that runs every provider on your own machine, plus a dashboard that tests them all and shows
+which ones answer. You need Node.js 22 or newer. Setup is in [box/dashboard/README.md](box/dashboard/README.md).
+
 ## Self-host (optional)
 
     node serve.js          # port 8787, or: node serve.js 9000

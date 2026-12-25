@@ -1,0 +1,9 @@
+{
+  "name": "yosu-box",
+  "version": "1.0.0",
+  "private": true,
+  "description": "All Yosu providers as separate Stremio-style addons on one port, plus a dashboard that tests them",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "dashboard": "node dashboard/dashboard.js" },
+  "dependencies": { "cheerio-without-node-native": "^1.0.0-rc.2", "crypto-js": "^4.2.0" }
+}
