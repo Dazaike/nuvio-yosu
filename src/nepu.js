@@ -34,14 +34,10 @@ function withTimeout(p, ms, what) {
   });
 }
 
-// When nothing can be returned, hand back visible "Nepu ERROR: ..." rows so the app shows WHY (Nuvio only displays returned streams, not
-// console logs). Set DIAGNOSTICS = false once everything works.
-var DIAGNOSTICS = true;
 // Addon mode (set by addon/server.js, never in the app): do not create the playlist URL now. The row carries "nepu-lazy:<embed id>|<page>"
 // and the addon creates the playlist only when the player asks for it.
 var LAZY_RELAY = false;
-var problems = [];
-function problem(msg) { problems.push(msg); log('PROBLEM', msg); }
+function problem(msg) { log('PROBLEM', msg); }
 
 function siteHeaders(extra) {
   var h = { 'User-Agent': USER_AGENT, 'Accept': '*/*', 'Cookie': 'cf_clearance=' + CF_CLEARANCE };
@@ -212,30 +208,11 @@ function applyAppSettings() {
   if (typeof s.user_agent === 'string' && s.user_agent) USER_AGENT = s.user_agent;
 }
 
-function diagRow(text) {
-  return { name: text, title: text, description: text, url: SITE + '/', quality: 'ERROR', headers: {}, subtitles: [] };
-}
-
-function textOrQ(url) {
-  return withTimeout(fetch(url), 6000, url).then(function (r) { return r.text(); }).then(function (t) { return String(t).replace(/\s+/g, ' ').slice(0, 60); }).catch(function () { return '?'; });
-}
-
-// which address does this device really use on the internet? (the Cloudflare cookie only works from the address that earned it)
-function diagnose() {
-  var why = problems.length ? problems.slice(0, 3) : ['no streams and no error (unknown reason)'];
-  return Promise.all([textOrQ('https://api.ipify.org'), textOrQ('https://api64.ipify.org')]).then(function (ips) {
-    var rows = why.map(function (w) { return diagRow('Nepu ERROR: ' + w); });
-    rows.push(diagRow('Nepu INFO: this device reaches the internet as IPv4 ' + ips[0] + ' / preferred ' + ips[1]));
-    return rows;
-  });
-}
-
 function fetchStreams(tmdbId, mediaType, season, episode) {
   T0 = Date.now();
-  problems = [];
   applyAppSettings();
   log('getStreams', tmdbId, mediaType, season, episode);
-  if (!CF_CLEARANCE || CF_CLEARANCE.indexOf('__') === 0) { problem('CF_CLEARANCE is not set'); return DIAGNOSTICS ? diagnose() : Promise.resolve([]); }
+  if (!CF_CLEARANCE || CF_CLEARANCE.indexOf('__') === 0) { problem('CF_CLEARANCE is not set'); return Promise.resolve([]); }
   var isTv = mediaType === 'tv';
 
   return tmdbInfo(tmdbId, mediaType).then(function (info) {
@@ -266,8 +243,7 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
         return out;
       });
     });
-  }).catch(function (e) { problem('FATAL ' + String(e && e.message || e)); return []; })
-    .then(function (out) { return out.length || !DIAGNOSTICS ? out : diagnose(); });
+  }).catch(function (e) { problem('FATAL ' + String(e && e.message || e)); return []; });
 }
 
 // Settings screen of the app (gear icon on the plugin row; needs "hasSettings": true in the manifest).

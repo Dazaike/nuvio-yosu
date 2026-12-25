@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -246,7 +246,7 @@
       "id": "nepu",
       "name": "Nepu",
       "description": "nepu.is streams (needs setup)",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "author": "local",
       "supportedTypes": [
         "movie",
