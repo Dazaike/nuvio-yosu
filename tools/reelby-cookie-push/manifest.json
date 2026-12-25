@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Reelby cookie push",
+  "version": "1.0.0",
+  "description": "Sends your reelby.st entry cookie and User-Agent to your own yosu-box whenever it changes.",
+  "permissions": ["cookies", "storage"],
+  "host_permissions": ["https://reelby.st/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Reelby cookie push" },
+  "options_page": "options.html"
+}
