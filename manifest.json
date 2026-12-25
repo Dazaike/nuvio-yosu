@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.7",
+  "version": "1.4.8",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -205,7 +205,7 @@
       "id": "cno",
       "name": "Cno",
       "description": "cno.to streams",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "author": "local",
       "supportedTypes": [
         "movie",

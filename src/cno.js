@@ -135,9 +135,92 @@ function cleanHeaders(h) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
+// sky:gate: the player now adds ?g=<token> to /screen/master/... requests. The token comes from
+// /screen-api/pass.js: an obfuscated IIFE that only reads constant DOM shape (node types, tag/UA type lengths, 0 child
+// nodes, self===window) and calls window[<c>](token) with <exp base36>.<12>.<16>. Evaluated in a fake window, so no
+// browser is needed. Valid 48 h; the site itself refreshes when < 1 h remains.
+// ---------------------------------------------------------------------------------------------------------------------------
+var GATE_TOKEN_RE = /^[0-9a-z]{6,8}\.[\w-]{12}\.[\w-]{16}$/;
+var gate = { token: '', exp: 0, pending: null };
+
+function gateWindow(cb, captured) {
+  var doc = {
+    nodeType: 9, nodeName: '#document', cookie: '',
+    documentElement: { nodeName: 'HTML', nodeType: 1, tagName: 'HTML', childNodes: { length: 2 } },
+    createElement: function (tag) {
+      var t = String(tag).toLowerCase();
+      if (t === 'video') return { tagName: 'VIDEO', nodeType: 1, canPlayType: function () { return ''; }, childNodes: { length: 0 } };
+      if (t === 'div') return { tagName: 'DIV', nodeType: 1, childNodes: { length: 0 } };
+      return { tagName: String(tag).toUpperCase(), nodeType: 1, childNodes: { length: 0 } };
+    }
+  };
+  var win = {
+    document: doc,
+    navigator: { userAgent: SAFARI_UA, platform: 'MacIntel', language: 'en-US', languages: ['en-US'], webdriver: false },
+    location: { href: SITE + '/', host: 'beta.cno.to', hostname: 'beta.cno.to', protocol: 'https:', pathname: '/', search: '', hash: '', origin: SITE },
+    screen: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24 },
+    innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+    performance: { now: function () { return 0; }, timeOrigin: Date.now() },
+    setTimeout: function () { return 0; }, clearTimeout: function () {}, setInterval: function () { return 0; }, clearInterval: function () {},
+    addEventListener: function () {}, removeEventListener: function () {},
+    localStorage: { getItem: function () { return null; }, setItem: function () {} }
+  };
+  win.window = win; win.self = win; win.top = win; win.parent = win; win.globalThis = win;
+  win[cb] = function (token) { if (typeof token === 'string') captured.token = token; };
+  return win;
+}
+
+function gateFromScript(src, cb) {
+  var captured = { token: '' };
+  new Function('window', src)(gateWindow(cb, captured));
+  return captured.token;
+}
+
+function gateCallbackName() {
+  var chars = 'abcdefghijklmnopqrstuvwxyz0123456789', s = '__p';
+  for (var i = 0; i < 10; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+  return s;
+}
+
+function mintGate() {
+  var attempt = 0;
+  function tryOnce() {
+    var cb = gateCallbackName();
+    return get('/screen-api/pass.js?c=' + cb + '&_=' + Date.now().toString(36), 'gate pass', REQUEST_TIMEOUT_MS).then(function (r) {
+      if (r.status !== 200) throw new Error('gate pass HTTP ' + r.status);
+      var token = gateFromScript(r.text, cb);
+      if (!GATE_TOKEN_RE.test(token || '')) throw new Error('gate pass returned no valid token');
+      return token;
+    }).catch(function (e) {
+      if (++attempt < 3) return tryOnce();
+      throw e;
+    });
+  }
+  return tryOnce().then(function (token) {
+    return { token: token, exp: parseInt(token.split('.')[0], 36) || 0 };
+  });
+}
+
+function getGateToken() {
+  var now = Math.floor(Date.now() / 1000);
+  if (gate.token && gate.exp - now > 3600) return Promise.resolve(gate.token);
+  if (gate.pending) return gate.pending;
+  gate.pending = mintGate().then(function (t) {
+    gate.token = t.token; gate.exp = t.exp; gate.pending = null;
+    log('gate pass ok, expires', new Date(t.exp * 1000).toISOString());
+    return t.token;
+  }, function (e) {
+    gate.pending = null;
+    log('gate pass failed:', String(e && e.message || e));
+    return '';
+  });
+  return gate.pending;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
 // Server 21 (the site's own HLS, movies + non-anime TV)
 // ---------------------------------------------------------------------------------------------------------------------------
-function ownStreams(key, masterText, subs) {
+function ownStreams(key, masterText, subs, token) {
   var variants = parseVariants(masterText);
   var base = 'Cno';
   var headers = cleanHeaders(playHeaders());
@@ -146,7 +229,7 @@ function ownStreams(key, masterText, subs) {
   out.push({
     name: base + ' - Auto (Best)',
     title: 'Auto (Best) - adaptive, up to ' + top.tier + 'p' + (top.bw ? ' - ' + mbps(top.bw) : '') + ' - Server 21',
-    url: SITE + '/screen/master/' + key + '/index.m3u8',
+    url: SITE + '/screen/master/' + key + '/index.m3u8' + (token ? '?g=' + token : ''),
     quality: top.tier + 'p',
     size: '',
     headers: headers,
@@ -169,21 +252,29 @@ function ownStreams(key, masterText, subs) {
   return out;
 }
 
-function ownLookup(key) {
-  return get('/screen/master/' + key, 'master ' + key).then(function (m) {
-    if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, '')) && /\/screen\/pl\//.test(m.text)) {
-      // the master is served even for titles whose media is not on the site's servers (variants then answer 404 "Not on our servers"): probe one
-      var vs = parseVariants(m.text);
-      if (!vs.length) return null;
-      return get(vs[0].path, 'variant probe ' + key).then(function (p) {
-        if (p.status === 200 && /^#EXTM3U/.test(p.text.replace(/^\s+/, ''))) return m.text;
-        log('variant playlist ' + p.status + ' ' + key + ' (title not on site servers)');
-        return null;
-      });
-    }
-    if (m.status === 200) log('master is not a Server 21 master (anime-style), ' + key);
-    else log('master ' + m.status + ' ' + key);
-    return null;
+function ownLookup(key, retried) {
+  return getGateToken().then(function (token) {
+    var path = '/screen/master/' + key + (token ? '?g=' + token : '');
+    return get(path, 'master ' + key).then(function (m) {
+      if (m.status === 403 && token && !retried) {
+        // a cached pass can go stale (server rotated the signing key): drop it and mint once more
+        gate.token = ''; gate.exp = 0;
+        return ownLookup(key, true);
+      }
+      if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, '')) && /\/screen\/pl\//.test(m.text)) {
+        // the master is served even for titles whose media is not on the site's servers (variants then answer 404 "Not on our servers"): probe one
+        var vs = parseVariants(m.text);
+        if (!vs.length) return null;
+        return get(vs[0].path, 'variant probe ' + key).then(function (p) {
+          if (p.status === 200 && /^#EXTM3U/.test(p.text.replace(/^\s+/, ''))) return { text: m.text, token: token };
+          log('variant playlist ' + p.status + ' ' + key + ' (title not on site servers)');
+          return null;
+        });
+      }
+      if (m.status === 200) log('master is not a Server 21 master (anime-style), ' + key);
+      else log('master ' + m.status + ' ' + key);
+      return null;
+    });
   });
 }
 
@@ -234,8 +325,8 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   var subPath = '/screen/subs/' + key + '/en.vtt';
   return Promise.all([ownLookup(key), subtitleFor(subPath)]).then(function (res) {
     if (res[0]) {
-      log('server 21 ok', key);
-      return ownStreams(key, res[0], res[1]);
+      log('server 21 ok', key, res[0].token ? 'with gate pass' : 'without gate pass');
+      return ownStreams(key, res[0].text, res[1], res[0].token);
     }
     if (isTv) return animeStreams(tmdbId, s, e);
     return [];
