@@ -1,7 +1,7 @@
 {
   "name": "Yosu",
   "author": "local",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "scrapers": [
     {
       "id": "4khdhub",
@@ -28,7 +28,7 @@
       "id": "uhdmovies",
       "name": "UHDMovies",
       "description": "uhdmovies.pink streams",
-      "version": "1.2.4",
+      "version": "1.2.5",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",

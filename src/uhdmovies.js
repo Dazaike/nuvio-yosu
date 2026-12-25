@@ -413,6 +413,19 @@ function extractDriveseedPage(url) {
             log("Instant Download gave no link for", quality, size);
         } else if (text.includes("cloud download")) {
           streams.push({ name: "Driveseed Cloud", url: href, quality, size });
+        } else if (text.includes("resume cloud")) {
+          const zUrl = href.startsWith("http") ? href : getBaseUrl(pageUrl) + href;
+          const rz = yield fetch(zUrl, { headers: HEADERS });
+          const $z = import_cheerio_without_node_native.default.load(yield rz.text());
+          let direct = "";
+          $z("a[href]").each((_, a) => {
+            if (!direct && $z(a).text().toLowerCase().includes("cloud resume download"))
+              direct = $z(a).attr("href") || "";
+          });
+          if (direct)
+            streams.push({ name: "Driveseed Cloud", url: direct, quality, size });
+          else
+            log("Resume Cloud gave no link for", quality, size);
         }
       }
     } catch (e) {
