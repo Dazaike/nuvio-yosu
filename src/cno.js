@@ -82,8 +82,19 @@ function tierOf(w, h) {
   return 360;
 }
 
+// resolve a playlist reference (absolute, protocol-relative, root-relative or relative) against the response URL
+function resolveUrl(base, ref) {
+  if (/^https?:\/\//i.test(ref)) return ref;
+  if (!base) return ref;
+  var origin = /^(https?:\/\/[^\/?#]+)/i.exec(base);
+  var o = origin ? origin[1] : '';
+  if (ref.indexOf('//') === 0) return (origin ? origin[1].split(':')[0] : 'https') + ':' + ref;
+  if (ref.charAt(0) === '/') return o + ref;
+  return base.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') + ref;
+}
+
 // "#EXT-X-STREAM-INF ..." + url line pairs -> [{ tier, w, h, bw, path }], best first
-function parseVariants(text) {
+function parseVariants(text, base) {
   var lines = String(text).split(/\r?\n/), out = [];
   for (var i = 0; i < lines.length; i++) {
     if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
@@ -92,7 +103,7 @@ function parseVariants(text) {
     var res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
     var bw = /[^-]BANDWIDTH=(\d+)/.exec(lines[i]);
     var w = res ? parseInt(res[1], 10) : 0, h = res ? parseInt(res[2], 10) : 0;
-    out.push({ tier: tierOf(w, h), w: w, h: h, bw: bw ? parseInt(bw[1], 10) : 0, path: next });
+    out.push({ tier: tierOf(w, h), w: w, h: h, bw: bw ? parseInt(bw[1], 10) : 0, path: resolveUrl(base, next) });
   }
   out.sort(function (a, b) { return (b.tier - a.tier) || (b.bw - a.bw); });
   return out;
@@ -220,8 +231,8 @@ function getGateToken() {
 // ---------------------------------------------------------------------------------------------------------------------------
 // Server 21 (the site's own HLS, movies + non-anime TV)
 // ---------------------------------------------------------------------------------------------------------------------------
-function ownStreams(key, masterText, subs, token) {
-  var variants = parseVariants(masterText);
+function ownStreams(key, masterText, subs, token, masterUrl) {
+  var variants = parseVariants(masterText, masterUrl);
   var base = 'Cno';
   var headers = cleanHeaders(playHeaders());
   var out = [];
@@ -241,7 +252,7 @@ function ownStreams(key, masterText, subs, token) {
       out.push({
         name: base + ' - ' + v.tier + 'p',
         title: v.tier + 'p - ' + v.w + 'x' + v.h + (v.bw ? ' - ' + mbps(v.bw) : '') + ' - Server 21',
-        url: SITE + v.path,
+        url: v.path,
         quality: v.tier + 'p',
         size: '',
         headers: headers,
@@ -261,18 +272,22 @@ function ownLookup(key, retried) {
         gate.token = ''; gate.exp = 0;
         return ownLookup(key, true);
       }
-      if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, '')) && /\/screen\/pl\//.test(m.text)) {
-        // the master is served even for titles whose media is not on the site's servers (variants then answer 404 "Not on our servers"): probe one
-        var vs = parseVariants(m.text);
-        if (!vs.length) return null;
-        return get(vs[0].path, 'variant probe ' + key).then(function (p) {
-          if (p.status === 200 && /^#EXTM3U/.test(p.text.replace(/^\s+/, ''))) return { text: m.text, token: token };
-          log('variant playlist ' + p.status + ' ' + key + ' (title not on site servers)');
-          return null;
-        });
+      if (m.status === 200 && /^#EXTM3U/.test(m.text.replace(/^\s+/, ''))) {
+        var vs = parseVariants(m.text, m.url || SITE + path);
+        // Server 21 masters point at absolute CDN playlists (v.markshopy.top / y.markshopy.top) or /screen/pl/ paths;
+        // relative /hls/ masters belong to the anime library path below.
+        if (vs.length && (/^https?:\/\//i.test(vs[0].path) || /\/screen\/pl\//.test(m.text))) {
+          // the master is served even for titles whose media is not on the site's servers (variants then answer 404 "Not on our servers"): probe one
+          return get(vs[0].path, 'variant probe ' + key).then(function (p) {
+            if (p.status === 200 && /^#EXTM3U/.test(p.text.replace(/^\s+/, ''))) return { text: m.text, token: token, url: m.url || SITE + path };
+            log('variant playlist ' + p.status + ' ' + key + ' (title not on site servers)');
+            return null;
+          });
+        }
+        log('master has no Server 21 variants (anime-style), ' + key);
+        return null;
       }
-      if (m.status === 200) log('master is not a Server 21 master (anime-style), ' + key);
-      else log('master ' + m.status + ' ' + key);
+      log('master ' + m.status + ' ' + key);
       return null;
     });
   });
@@ -295,7 +310,7 @@ function animeStreams(tmdbId, season, episode) {
       var path = '/hls/' + folder + '/E' + pad4(ep) + '/master.m3u8';
       return get(path, 'library master').then(function (mm) {
         if (mm.status !== 200 || !/^#EXTM3U/.test(mm.text.replace(/^\s+/, ''))) { log('library master', mm.status, folder, ep); return []; }
-        var variants = parseVariants(mm.text);
+        var variants = parseVariants(mm.text, mm.url);
         if (!variants.length) return [];
         var top = variants[0];
         var audio = parseMedia(mm.text, 'AUDIO'), subs = parseMedia(mm.text, 'SUBTITLES');
@@ -326,7 +341,7 @@ function fetchStreams(tmdbId, mediaType, season, episode) {
   return Promise.all([ownLookup(key), subtitleFor(subPath)]).then(function (res) {
     if (res[0]) {
       log('server 21 ok', key, res[0].token ? 'with gate pass' : 'without gate pass');
-      return ownStreams(key, res[0].text, res[1], res[0].token);
+      return ownStreams(key, res[0].text, res[1], res[0].token, res[0].url);
     }
     if (isTv) return animeStreams(tmdbId, s, e);
     return [];

@@ -51,8 +51,9 @@ async function mintClearance(timeoutMs = 60000) {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const { userAgent } = await send('Browser.getVersion');
-    const ua = userAgent.replace('HeadlessChrome', 'Chrome');   // the token is bound to this exact string, so it is also what the page sends
-    await send('Emulation.setUserAgentOverride', { userAgent: ua }, sessionId);
+    // only headless needs the override: in a real browser it wipes navigator.userAgentData (client hints) and Turnstile answers 600010
+    const ua = headful ? userAgent : userAgent.replace('HeadlessChrome', 'Chrome');   // the token is bound to this exact string, so it is also what the page sends
+    if (!headful) await send('Emulation.setUserAgentOverride', { userAgent: ua }, sessionId);
     await send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator,'webdriver',{get:()=>false})" }, sessionId);
     await send('Page.enable', {}, sessionId);
     await send('Page.navigate', { url: PAGE }, sessionId);

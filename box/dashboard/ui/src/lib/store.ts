@@ -4,7 +4,7 @@ import { fmtMs, plural } from "./format";
 
 // ---- constants carried over from the first dashboard ---------------------------------------------------------------------------
 /** These return 0 streams ("Cloudflare challenge / cf_clearance missing") without their cookie, token or session; any other cookie provider is optional. */
-export const REQUIRED = new Set(["popcornmovies", "nepu", "cinelite", "reelby", "koddo"]);
+export const REQUIRED = new Set(["nepu", "cinelite", "reelby", "koddo"]);
 const COOKIE_KEY = /cookie|clearance|^sid$|token_url/i;
 export const GENERIC_FROM = /^resolutions to show$/i;
 export const LOCAL_BOX = "http://127.0.0.1:7861";

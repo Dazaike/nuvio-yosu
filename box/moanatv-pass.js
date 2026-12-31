@@ -49,9 +49,11 @@ async function mintPass(timeoutMs = 45000) {
     listeners.push(m => { if (m.method === 'Fetch.requestPaused' && m.sessionId === sessionId)
       send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }], body: Buffer.from(STUB).toString('base64') }, sessionId).catch(() => {}); });
-    // headless Chrome announces itself in the User-Agent, which Turnstile rejects
-    const { userAgent } = await send('Browser.getVersion');
-    await send('Emulation.setUserAgentOverride', { userAgent: userAgent.replace('HeadlessChrome', 'Chrome') }, sessionId);
+    // only headless needs the override: in a real browser it wipes navigator.userAgentData (client hints) and Turnstile answers 600010
+    if (!headful) {
+      const { userAgent } = await send('Browser.getVersion');
+      await send('Emulation.setUserAgentOverride', { userAgent: userAgent.replace('HeadlessChrome', 'Chrome') }, sessionId);
+    }
     await send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator,'webdriver',{get:()=>false})" }, sessionId);
     await send('Fetch.enable', { patterns: [{ urlPattern: ORIGIN + '*' }] }, sessionId);
     await send('Page.enable', {}, sessionId);

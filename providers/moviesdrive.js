@@ -78,17 +78,21 @@ var HEADERS = {
 // src/moviesdrive/utils.js
 var import_cheerio_without_node_native = __toESM(require("cheerio-without-node-native"));
 var cachedMainUrl = "";
-function getMainUrl() {
+var cachedAt = 0;
+var CACHE_TTL_MS = 10 * 60 * 1000;
+function getMainUrl(forceRefresh) {
   return __async(this, null, function* () {
-    if (cachedMainUrl)
+    if (!forceRefresh && cachedMainUrl && Date.now() - cachedAt < CACHE_TTL_MS)
       return cachedMainUrl;
     try {
       const response = yield fetch(DOMAINS_URL, { headers: { "User-Agent": "Mozilla/5.0" } });
       const data = yield response.json();
-      cachedMainUrl = data.moviesdrive || "https://new6.moviesdrive.cyou";
+      const url = data.moviesdrive || cachedMainUrl || "https://new6.moviesdrive.cyou";
+      cachedMainUrl = url;
+      cachedAt = Date.now();
       return cachedMainUrl;
     } catch (e) {
-      return "https://new6.moviesdrive.cyou";
+      return cachedMainUrl || "https://new6.moviesdrive.cyou";
     }
   });
 }
@@ -189,25 +193,35 @@ function getStreams(tmdbId, mediaType, seasonNum = 1, episodeNum = 1) {
       console.error("[MoviesDrive] Failed to get IMDB ID");
       return [];
     }
-    const mainUrl = yield getMainUrl();
-    const searchUrl = `${mainUrl}/search.php?q=${imdbId}`;
+    let mainUrl = "";
+    let match = null;
     try {
-      console.log(`[MoviesDrive] Searching at: ${searchUrl}`);
-      const searchRes = yield fetch(searchUrl, { headers: HEADERS });
-      if (!searchRes.ok) {
-        console.error(`[MoviesDrive] Search request failed: ${searchRes.status}`);
-        return [];
+      for (let attempt = 0; attempt < 2 && !match; attempt++) {
+        mainUrl = yield getMainUrl(attempt > 0);
+        const searchUrl = `${mainUrl}/search.php?q=${imdbId}`;
+        console.log(`[MoviesDrive] Searching at: ${searchUrl}`);
+        let searchData;
+        try {
+          const searchRes = yield fetch(searchUrl, { headers: HEADERS });
+          if (!searchRes.ok) {
+            console.error(`[MoviesDrive] Search request failed: ${searchRes.status}`);
+            continue;
+          }
+          searchData = yield searchRes.json();
+        } catch (err) {
+          console.error(`[MoviesDrive] Search error: ${err.message}`);
+          continue;
+        }
+        if (!searchData.hits || searchData.hits.length === 0) {
+          console.log("[MoviesDrive] No hits found");
+          continue;
+        }
+        match = searchData.hits.map((h) => h.document).find((d) => d.imdb_id === imdbId);
+        if (!match)
+          console.log("[MoviesDrive] No exact IMDB match found");
       }
-      const searchData = yield searchRes.json();
-      if (!searchData.hits || searchData.hits.length === 0) {
-        console.log("[MoviesDrive] No hits found");
+      if (!match)
         return [];
-      }
-      const match = searchData.hits.map((h) => h.document).find((d) => d.imdb_id === imdbId);
-      if (!match) {
-        console.log("[MoviesDrive] No exact IMDB match found");
-        return [];
-      }
       const permalink = match.permalink;
       const href = permalink.startsWith("http") ? permalink : `${mainUrl}${permalink}`;
       const pageRes = yield fetch(href, { headers: HEADERS });

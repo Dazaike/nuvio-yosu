@@ -1,6 +1,6 @@
 # nuvio-yosu
 
-Twenty-five streaming providers, one Nuvio repository, zero excuses. Each provider is its own entry in `manifest.json` and its own
+Twenty-three streaming providers, one Nuvio repository, zero excuses. Each provider is its own entry in `manifest.json` and its own
 file in `providers/`, so you toggle them individually instead of living with someone else's idea of a "unified experience".
 They run on the playing device, so IP-locked links work. Revolutionary, we know.
 
@@ -17,7 +17,6 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | 4KHDHub | 4khdhub.click | none | HubCloud 10Gbps, Direct R2, ZipDisk Server, FSL |
 | UHDMovies (disabled) | uhdmovies.forum | none | Driveseed (Instant, Cloud), VideoSeed |
 | Vidlink | vidlink.pro | none | HLS and DASH variants by quality |
-| Castle | api.hlowb.com | none | one entry per audio track and quality |
 | MovieBlast | app.cloud-mb.xyz | none | whatever the API names (`server (lang)`) |
 | MoviesDrive | moviesdrives.my | none | HubCloud (FSL, S3, FSLv2, Mega), Direct R2, ZipDisk, Google Drive |
 | Movy | movy.sx | none | Miami, Boise, Reno, Oakland, Vegas, Phoenix, Atlanta, Chicago, Seattle, Austin, Dallas, Portland, Nashville (DASH, ranked last) |
@@ -26,7 +25,6 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Cno | beta.cno.to | none | Auto (Best) plus per-quality entries (toggle); anime Library |
 | MoanaTV | moanatv.live | bot-check pass (about 2 h): set "Pass server" to your yosu-box `/moanatv/pass` (it mints one in Chrome and renews it), or paste one from `tools/moanatv-pass.js` | Mikasa, Armin, Erwin, Reiner, Jean, Historia, Bertholdt, Connie, Sasha, Eren, Levi (Citadel), Hange 4K (off), Zeke (off); anime: Jotaro, Jonathan, Jodio |
 | Nepu | nepu.is | **cookie** | Full HD, 4K (the page's own source names) |
-| PopcornMovies | popcornmovies.st | **cookie** | names come from the site (e.g. Lyra); dead ones dropped (toggle) |
 | fprime | fprime.at | none | Artemis, Aurora (4K), Astra |
 | Plyx | plyx.cc | none | Miami, Boise, Phoenix, Reno, Nashville; extra (off): Seattle, Chicago, Oakland, Vegas; dubs (off): Munich, Paris, Delhi |
 | SweetFox | sweetfox.st | none | PunkFlix (4K), VidBolt (Orion, Stray, Vega, Atlas, Comet, Dracula), VidQueen (Obsidian, Nightshade (off)) |
@@ -41,7 +39,7 @@ Add it in Nuvio as a plugin repository. One URL. You can manage it.
 | Reelby (disabled) | reelby.st | **cookie** (about 6 h, tied to the User-Agent, needs a human tick of a visible Cloudflare checkbox): paste the `__Host-vesper-entry` value and User-Agent, or set "Token server" to your yosu-box `/reelby/entry`, which the `reelby-cookie-push` extension (in `tools/reelby-cookie-push/`) feeds from your own browser | orion, relax, elara, light, cedar, cedar-s2 (HLS up to 2160p), sable (MKV); anime: hoshi, sora, kumo, akari. Many others are dead or decoys and are filtered out |
 | Koddo | koddo.to | **session** (24 h, tied to the browser's client hints): set "Token server" to your yosu-box `/koddo/session` (it mints one in Chrome, no click), or paste the `sid`, User-Agent and `sec-ch-ua` | Main (1080p), Main 4K (HEVC), Vertex, Larch, Coral, Kelp and a dozen more; the set that works varies per title |
 
-Five providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, PopcornMovies, CineLite, Reelby, Koddo). The other twenty-one need nothing from you (UHDMovies among them is disabled, see below). Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
+Four providers want a cookie, a token or a session because Cloudflare decided your TV box is a threat (Nepu, CineLite, Reelby, Koddo). The other nineteen need nothing from you (UHDMovies among them is disabled, see below). Server lists come from each provider's source and change whenever the sites do, because the sites never ask us first.
 
 Reelby is disabled for now (`"enabled": false` in `manifest.json`): reelby.st asks a human to tick a Cloudflare checkbox about every 6 hours, so it cannot stay signed in unattended. The code stays in the repo.
 
@@ -51,14 +49,14 @@ UHDMovies is disabled for now (`"enabled": false` in `manifest.json`): the site 
 
 Settings are stored per provider, so yes, you set them one provider at a time. Nobody is building you a global switch.
 
-1. The provider's own options come first. Only Nepu and PopcornMovies have cookie fields. Cookies never live in this repo,
+1. The provider's own options come first. Only Nepu has cookie fields. Cookies never live in this repo,
    and they only work with the connection and User-Agent that earned them, so copy them on the network you actually play on.
 2. Every provider also gets resolutions to show, min and max size (GB), blocked words, hide subtitles and sort order.
 
 Streams with no readable resolution or size are kept. "Auto (Best)" stays first under every sort. Size only filters
 providers that report it in the stream name or title; HLS providers mostly do not, and that is not our fault.
 
-## Getting a cookie (Nepu, PopcornMovies)
+## Getting a cookie (Nepu)
 
 Grab the zip from the [releases page](https://github.com/Dazaike/nuvio-yosu/releases/tag/cf-cookie-copier-v1.0.0), unzip it, and load the folder (or `tools/cf-cookie-copier`) as an unpacked extension (`chrome://extensions` > Developer mode > Load unpacked). Open the
 site in that browser, pass the Cloudflare check, click the extension, paste the cookie and User-Agent into the gear.
